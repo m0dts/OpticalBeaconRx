@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cloud Bounce Planner</title>
+<style>
+:root{--bg:#0f1318;--panel:#171d24;--ink:#e6edf3;--mut:#8b98a5;--line:#2a333d;--tx:#ff5a5a;--rx:#46c2ff;--ov:#ffd24a;--cloud:#c9d3dc;--gnd:#3a4a2e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,Segoe UI,sans-serif}
+header{padding:12px 16px;border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0}
+header p{margin:2px 0 0;color:var(--mut);font-size:12px}
+main{display:grid;grid-template-columns:320px 1fr;gap:12px;padding:12px}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px}
+.ctl{margin-bottom:10px}
+.ctl label{display:flex;justify-content:space-between;font-size:12px;color:var(--mut)}
+.ctl label b{color:var(--ink);font-weight:600}
+.ctl input[type=range]{width:100%}
+h2{font-size:13px;margin:12px 0 6px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}
+h2.tx{color:var(--tx)}h2.rx{color:var(--rx)}
+button{background:#24303c;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer;font-size:12px}
+button:hover{background:#2e3d4c}
+canvas{width:100%;display:block;background:#0b0f14;border-radius:6px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td{padding:3px 4px;border-bottom:1px solid var(--line)}
+td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.ok{color:#5fd38d}.bad{color:#ff6b6b}.warn{color:var(--ov)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+@media(max-width:900px){.grid2{grid-template-columns:1fr}}
+.note{font-size:11px;color:var(--mut);margin-top:6px}
+.row{display:flex;gap:6px;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<header>
+  <h1>850 nm Cloud-Bounce Link Planner</h1>
+  <p>Tx beam and Rx field-of-view intersecting a cloud base. Earth curvature included (effective radius k·6371 km). Vertical scale is exaggerated in the side view.</p>
+</header>
+<main>
+<div class="panel" id="controls">
+  <h2>Path</h2>
+  <div class="ctl"><label>Station separation <b id="vD"></b></label><input id="D" type="range" min="1" max="300" step="0.5" value="40"></div>
+  <div class="ctl"><label>Cloud base height <b id="vH"></b></label><input id="H" type="range" min="200" max="12000" step="50" value="2000"></div>
+  <div class="ctl"><label>Cloud layer thickness (drawn) <b id="vT"></b></label><input id="T" type="range" min="50" max="3000" step="50" value="500"></div>
+  <div class="ctl"><label>Refraction k-factor <b id="vK"></b></label><input id="K" type="range" min="1" max="1.5" step="0.01" value="1.17"></div>
+  <div class="ctl"><label><span><input id="CL" type="checkbox" checked> Clouds present</span></label></div>
+  <div class="ctl"><label><span><input id="CV" type="checkbox" checked> Draw curved Earth (side view)</span></label></div>
+  <div class="ctl"><label>Tx height above ground <b id="vHT"></b></label><input id="HT" type="range" min="0" max="1000" step="5" value="10"></div>
+  <div class="ctl"><label>Rx height above ground <b id="vHR"></b></label><input id="HR" type="range" min="0" max="1000" step="5" value="10"></div>
+
+  <h2>Haze (clear-air scatter)</h2>
+  <div class="ctl"><label>Visibility <b id="vVIS"></b></label><input id="VIS" type="range" min="0" max="2.3" step="0.01" value="1.3"></div>
+  <div class="ctl"><label>Haze layer scale height <b id="vHA"></b></label><input id="HA" type="range" min="200" max="4000" step="50" value="1200"></div>
+  <div class="ctl"><label>Forward-scatter factor g <b id="vG"></b></label><input id="G" type="range" min="0" max="0.9" step="0.01" value="0.7"></div>
+
+  <h2 class="tx">Transmitter</h2>
+  <div class="ctl"><label>Elevation <b id="vET"></b></label><input id="ET" type="range" min="0" max="90" step="0.1" value="6"></div>
+  <div class="ctl"><label>Beam width (full) <b id="vBT"></b></label><input id="BT" type="range" min="0.1" max="30" step="0.1" value="3"></div>
+  <div class="ctl"><label>Optical power <b id="vPT"></b></label><input id="PT" type="range" min="-10" max="45" step="0.5" value="36"></div>
+  <div class="ctl"><label>Eye-safety check distance <b id="vSD"></b></label><input id="SD" type="range" min="-1" max="4" step="0.05" value="1"></div>
+
+  <h2 class="rx">Receiver</h2>
+  <div class="ctl"><label>Elevation <b id="vER"></b></label><input id="ER" type="range" min="0" max="90" step="0.1" value="6"></div>
+  <div class="ctl"><label>Field of view (full) <b id="vBR"></b></label><input id="BR" type="range" min="0.1" max="30" step="0.1" value="3"></div>
+  <div class="ctl"><label>Aperture diameter <b id="vAR"></b></label><input id="AR" type="range" min="10" max="500" step="5" value="100"></div>
+  <div class="ctl"><label>Cloud reflectance @850nm <b id="vRHO"></b></label><input id="RHO" type="range" min="0.05" max="0.9" step="0.05" value="0.6"></div>
+
+  <div class="row">
+    <button id="opt">Aim both at midpoint</button>
+    <button id="link">Lock Rx = Tx</button>
+  </div>
+  <p class="note">"Aim at midpoint" sets both elevations to hit the cloud base directly above the half-way point.</p>
+</div>
+
+<div>
+  <div class="panel">
+    <canvas id="side" height="420"></canvas>
+  </div>
+  <div class="grid2">
+    <div class="panel">
+      <h2>Results</h2>
+      <table id="res"></table>
+    </div>
+    <div class="panel">
+      <h2>Eye safety (IEC 62471, IR 780–3000 nm)</h2>
+      <table id="safe"></table>
+      <p class="note">On-axis brightness of the Tx beam, assuming even spread across the full beam width (real LED beams are brighter in the centre, so allow about 2×). Cornea/lens IR limit for long exposure (&gt;1000 s): 100 W/m². IEC 62471 risk groups for the IR eye hazard, judged at 200 mm: Exempt ≤100, RG1 ≤570, RG2 ≤3200 W/m². Retinal thermal hazard for invisible LED sources is normally far below its limit.</p>
+    </div>
+    <div class="panel">
+      <h2>Required elevation vs distance (symmetric, current cloud)</h2>
+      <canvas id="plot" height="260"></canvas>
+      <p class="note">Curves for several cloud heights; current one bold. Elevation → 0° at the maximum one-bounce range.</p>
+    </div>
+  </div>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const ids=['D','H','T','K','HT','HR','VIS','HA','G','ET','BT','PT','SD','ER','BR','AR','RHO'];
+let locked=false;
+const R0=6371000, rad=d=>d*Math.PI/180, deg=r=>r*180/Math.PI;
+
+function P(){const o={};ids.forEach(i=>o[i]=+$(i).value);o.D*=1000;o.Re=R0*o.K;o.CL=$('CL').checked;o.VISkm=10**o.VIS;return o}
+
+// ---- Haze single-scatter model (3D, curved earth) ----
+const v3={add:(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],sub:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],mul:(a,k)=>[a[0]*k,a[1]*k,a[2]*k],dot:(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],len:a=>Math.hypot(a[0],a[1],a[2])};
+v3.norm=a=>v3.mul(a,1/v3.len(a));
+function haze(p){
+  const Re=p.Re, D=p.D, C=[0,0,-Re];
+  const lam=850, V=p.VISkm;
+  const q=V>50?1.6:V>6?1.3:V>1?0.16*V+0.34:V-0.5;           // Kim model
+  const sA=3.912/V/1000*Math.pow(lam/550,-q);                  // aerosol extinction at ground, 1/m
+  const sM=0.0116/1000*Math.pow(550/lam,4);                    // Rayleigh, 1/m
+  const HA=p.HA, HM=8000, g=p.G, ssa=0.92;
+  const hgt=x=>v3.len(v3.sub(x,C))-Re;
+  const sig=h=>sA*Math.exp(-h/HA)+sM*Math.exp(-h/HM);
+  const trans=(a,b)=>{const L=v3.len(v3.sub(b,a));let s=0;const n=8;for(let i=0;i<n;i++){const x=v3.add(a,v3.mul(v3.sub(b,a),(i+.5)/n));s+=sig(Math.max(0,hgt(x)))}return Math.exp(-s*L/n)};
+  const st=(phi,h)=>{const up=[Math.sin(phi),0,Math.cos(phi)];return{pos:v3.add(C,v3.mul(up,Re+h)),up,fw:[Math.cos(phi),0,-Math.sin(phi)]}};
+  const T=st(-D/2/Re,p.HT), R=st(D/2/Re,p.HR); R.fw=v3.mul(R.fw,-1);
+  const dirOf=(s,el)=>v3.norm(v3.add(v3.mul(s.fw,Math.cos(rad(el))),v3.mul(s.up,Math.sin(rad(el)))));
+  const bT=dirOf(T,p.ET), bR=dirOf(R,p.ER);
+  const cosT=Math.cos(rad(p.BT/2)), Om=2*Math.PI*(1-cosT), Pt=1e-3*10**(p.PT/10), It=Pt/Om;
+  const Arx=Math.PI*(p.AR/2000)**2;
+  // Rx frame
+  const side=[0,1,0], s2=v3.norm([bR[1]*side[2]-bR[2]*side[1],bR[2]*side[0]-bR[0]*side[2],bR[0]*side[1]-bR[1]*side[0]]);
+  const a=rad(p.BR/2);
+  const n=Math.min(41,Math.max(9,Math.ceil(6*p.BR/Math.min(p.BT,p.BR))))|1;
+  const da=2*a/n, dOm=da*da;
+  const hTop=p.CL?p.H:20000, rMax=Math.min(3*D,400000), NS=500, dr=rMax/NS;
+  const bins=new Map(); let Ptot=0, wTh=0, wH=0, wS=0;
+  for(let i=0;i<n;i++)for(let j=0;j<n;j++){
+    const u=-a+(i+.5)*da, w=-a+(j+.5)*da; if(u*u+w*w>a*a)continue;
+    const d=v3.norm(v3.add(bR,v3.add(v3.mul(side,Math.tan(u)),v3.mul(s2,Math.tan(w)))));
+    for(let k=1;k<=NS;k++){
+      const r2=(k-.5)*dr, x=v3.add(R.pos,v3.mul(d,r2)), h=hgt(x);
+      if(h<0)break; if(h>hTop)break;
+      const vt=v3.sub(x,T.pos), r1=v3.len(vt), dt=v3.mul(vt,1/r1);
+      if(v3.dot(dt,bT)<cosT)continue;
+      const ct=-v3.dot(dt,d);                                    // cos scattering angle
+      const pHG=(1-g*g)/Math.pow(1+g*g-2*g*ct,1.5), pR=0.75*(1+ct*ct);
+      const beta=(ssa*sA*Math.exp(-h/HA)*pHG+sM*Math.exp(-h/HM)*pR)/(4*Math.PI);
+      if(beta<=0)continue;
+      const dP=It/(r1*r1)*trans(T.pos,x)*beta*trans(x,R.pos)*Arx*dOm*dr;
+      Ptot+=dP; wTh+=dP*Math.acos(Math.max(-1,Math.min(1,ct))); wH+=dP*h;
+      const sg=(Math.atan2(x[0],x[2]+Re)+D/2/Re)*Re; wS+=dP*sg;
+      const key=Math.round(sg/ (D/120))+','+Math.round(h/(hTop/60));
+      bins.set(key,(bins.get(key)||0)+dP);
+    }
+  }
+  const los=Math.sqrt(2*Re*p.HT)+Math.sqrt(2*Re*p.HR);
+  return{P:Ptot,theta:Ptot?deg(wTh/Ptot):0,h:Ptot?wH/Ptot:0,s:Ptot?wS/Ptot:0,bins,binW:D/120,binH:hTop/60,sA,q,los};
+}
+
+// Ray from ground at elevation e (rad), earth radius Re: ground distance where it reaches height h (or null)
+function rayHit(e,h,Re){
+  const s=Math.sin(e), disc=Re*Re*s*s+2*Re*h+h*h;
+  const t=-Re*s+Math.sqrt(disc);
+  const x=t*Math.cos(e), y=Re+t*s;
+  return {s:Re*Math.atan2(x,y), slant:t};
+}
+// Height above ground of ray at slant range t -> (ground dist, height)
+function rayPt(e,t,Re){const x=t*Math.cos(e),y=Re+t*Math.sin(e);return{s:Re*Math.atan2(x,y),h:Math.hypot(x,y)-Re}}
+// Elevation needed to reach point at ground distance s, height h
+function elevFor(s,h,Re){const a=s/Re;return Math.atan2(Math.cos(a)-Re/(Re+h),Math.sin(a))}
+
+function compute(p){
+  const r={};
+  const tLo=rad(p.ET-p.BT/2), tHi=rad(p.ET+p.BT/2);
+  const rLo=rad(p.ER-p.BR/2), rHi=rad(p.ER+p.BR/2);
+  const H=p.H, Re=p.Re;
+  // Footprints along ground coordinate (Tx at 0, Rx at D). Low edge can be < 0 -> clamp at horizon tangent
+  const fp=(lo,hi)=>{const a=rayHit(Math.max(hi,-1),H,Re).s, b=rayHit(lo,H,Re).s;return[Math.min(a,b),Math.max(a,b)]};
+  r.tx=fp(tLo,tHi);
+  const rf=fp(rLo,rHi); r.rx=[p.D-rf[1],p.D-rf[0]];
+  r.ov=[Math.max(r.tx[0],r.rx[0]),Math.min(r.tx[1],r.rx[1])];
+  r.ovLen=Math.max(0,r.ov[1]-r.ov[0]);
+  r.txLen=r.tx[1]-r.tx[0];
+  r.frac=r.ovLen/r.txLen;
+  r.hitTx=rayHit(rad(p.ET),H,Re); r.hitRx=rayHit(rad(p.ER),H,Re);
+  r.centreErr=(p.D-r.hitRx.s)-r.hitTx.s;
+  r.optEl=deg(elevFor(p.D/2,H,Re));
+  r.maxRange=2*Re*Math.acos(Re/(Re+H));
+  // Common volume centre
+  const mid=r.ovLen>0?(r.ov[0]+r.ov[1])/2:p.D/2;
+  const eT=elevFor(mid,H,Re), eR=elevFor(p.D-mid,H,Re);
+  const slant=(s,e)=>{const a=s/Re;return Math.hypot((Re+H)*Math.sin(a),(Re+H)*Math.cos(a)-Re)};
+  r.R1=slant(mid,eT); r.R2=slant(p.D-mid,eR);
+  // incidence angle on cloud base (from vertical of local cloud normal)
+  const inc=(s,e)=>Math.PI/2-(e+s/Re);
+  r.incT=deg(inc(mid,eT)); r.incR=deg(inc(p.D-mid,eR));
+  r.scat=180-r.incT-r.incR; // scattering angle between incoming and outgoing
+  // Link budget: Lambertian cloud reflector. Illuminated irradiance falls on Rx FOV patch.
+  // Fraction of Tx power landing inside Rx FOV ≈ overlap area/Tx footprint area (2D: use along-track fraction × cross-track fraction)
+  const crossTx=r.R1*rad(p.BT), crossRx=r.R2*rad(p.BR);
+  const crossFrac=Math.min(1,crossRx/crossTx);
+  const fIn=r.frac*crossFrac;
+  const Pt=1e-3*Math.pow(10,p.PT/10);
+  const Arx=Math.PI*(p.AR/2000)**2;
+  const cosOut=Math.cos(rad(r.incR));
+  // radiance from Lambertian: P_reflected*cos(theta_out)/π /R2^2 * A_rx
+  const Pr=Pt*fIn*p.RHO*cosOut/Math.PI*Arx/(r.R2*r.R2);
+  r.Pr=Pr; r.fIn=fIn; r.crossFrac=crossFrac;
+  r.loss=10*Math.log10(Pt/Math.max(Pr,1e-30));
+  return r;
+}
+
+const km=m=>(m/1000).toFixed(m<10000?2:1)+' km';
+function dBm(w){return w>0?(10*Math.log10(w*1000)).toFixed(1)+' dBm':'—'}
+function fmtW(w){if(w<=0)return'0';const u=[['W',1],['mW',1e-3],['µW',1e-6],['nW',1e-9],['pW',1e-12],['fW',1e-15]];for(const[n,v]of u)if(w>=v)return(w/v).toFixed(2)+' '+n;return w.toExponential(2)+' W'}
+
+function drawSide(p,r,hz){
+  const c=$('side'),dpr=devicePixelRatio||1,W=c.clientWidth,Hc=420;
+  c.width=W*dpr;c.height=Hc*dpr;const g=c.getContext('2d');g.scale(dpr,dpr);
+  const padL=50,padR=20,padT=20,padB=40;
+  const xMin=-p.D*0.08,xMax=p.D*1.08;
+  let hzTop=0;if(hz&&!p.CL)hz.bins.forEach((v,k)=>hzTop=Math.max(hzTop,(+k.split(',')[1]+1)*hz.binH));
+  const curv=$('CV').checked;
+  const bul=s=>curv?s*(p.D-s)/(2*p.Re):0;           // Earth bulge above the Tx–Rx chord
+  const yMax=(p.CL?p.H+p.T:Math.max(hzTop,1000))*1.25+bul(p.D/2);
+  const yMin=Math.min(0,bul(xMin),bul(xMax))*1.1;
+  const X=s=>padL+(s-xMin)/(xMax-xMin)*(W-padL-padR);
+  const Yr=y=>Hc-padB-(y-yMin)/(yMax-yMin)*(Hc-padT-padB);
+  const Y=(h,s)=>Yr(h+bul(s===undefined?p.D/2:s));
+  const curve=(h,dy=0)=>{g.beginPath();for(let i=0;i<=100;i++){const s=xMin+(xMax-xMin)*i/100;i?g.lineTo(X(s),Y(h,s)+dy):g.moveTo(X(s),Y(h,s)+dy)}};
+  g.clearRect(0,0,W,Hc);
+  // grid
+  g.strokeStyle='#1d252e';g.fillStyle='#8b98a5';g.font='11px system-ui';g.lineWidth=1;
+  const ys=niceStep((yMax-yMin)/5);for(let h=Math.ceil(yMin/ys)*ys;h<=yMax;h+=ys){g.beginPath();g.moveTo(padL,Yr(h));g.lineTo(W-padR,Yr(h));g.stroke();g.fillText((h/1000).toFixed(1)+'k',6,Yr(h)+4)}
+  const xs=niceStep((xMax-xMin)/8);for(let s=Math.ceil(xMin/xs)*xs;s<=xMax;s+=xs){g.beginPath();g.moveTo(X(s),padT);g.lineTo(X(s),Hc-padB);g.stroke();g.fillText((s/1000).toFixed(s<1e4&&xs<1000?1:0),X(s)-8,Hc-padB+14)}
+  g.fillText('km',W-padR-14,Hc-6);g.fillText(curv?'m above Tx–Rx chord':'m above ground',6,padT-6);
+  // cloud
+  g.fillStyle='rgba(201,211,220,0.18)';g.beginPath();
+  for(let i=0;i<=100;i++){const s=xMin+(xMax-xMin)*i/100;i?g.lineTo(X(s),Y(p.H+p.T,s)):g.moveTo(X(s),Y(p.H+p.T,s))}
+  for(let i=100;i>=0;i--){const s=xMin+(xMax-xMin)*i/100;g.lineTo(X(s),Y(p.H,s))}g.fill();
+  g.strokeStyle='#c9d3dc';g.setLineDash([4,3]);curve(p.H);g.stroke();g.setLineDash([]);
+  g.fillStyle='#c9d3dc';g.fillText('cloud base '+p.H+' m',padL+4,Y(p.H,xMin)-4);
+  // ground
+  g.fillStyle='#3a4a2e';curve(0);for(let i=100;i>=0;i--){const s=xMin+(xMax-xMin)*i/100;g.lineTo(X(s),Hc-padB)}g.fill();
+  g.strokeStyle='#6b8a4e';curve(0);g.stroke();
+  if(curv){g.strokeStyle='#8b98a5';g.setLineDash([2,4]);g.beginPath();g.moveTo(X(0),Yr(0));g.lineTo(X(p.D),Yr(0));g.stroke();g.setLineDash([]);
+    g.fillStyle='#8b98a5';g.fillText('Earth bulge at midpoint: '+bul(p.D/2).toFixed(0)+' m',X(p.D/2)-70,Y(0,p.D/2)+14)}
+  // beam cone
+  const cone=(origin,dir,e0,bw,col)=>{
+    const lo=rad(e0-bw/2),hi=rad(e0+bw/2);
+    const pts=(e)=>{const hit=rayHit(e,p.H,p.Re);const out=[];const n=40;for(let i=0;i<=n;i++){const q=rayPt(e,hit.slant*i/n,p.Re);out.push([origin+dir*q.s,q.h])}return out};
+    const a=pts(hi),b=pts(Math.max(lo,-0.05)).reverse();
+    g.fillStyle=col+'33';g.strokeStyle=col;g.beginPath();
+    a.concat(b).forEach(([s,h],i)=>i?g.lineTo(X(s),Y(h,s)):g.moveTo(X(s),Y(h,s)));g.closePath();g.fill();
+    // centre line
+    const cpts=pts(rad(e0));g.setLineDash([6,4]);g.beginPath();cpts.forEach(([s,h],i)=>i?g.lineTo(X(s),Y(h,s)):g.moveTo(X(s),Y(h,s)));g.stroke();g.setLineDash([]);
+  };
+  if(p.CL){cone(0,1,p.ET,p.BT,'#ff5a5a');cone(p.D,-1,p.ER,p.BR,'#46c2ff');}
+  else{const ray=(o,dir,e,bw,col)=>{const sl=Math.min(4*p.D,400000);[e-bw/2,e,e+bw/2].forEach((el,k)=>{g.strokeStyle=col;g.setLineDash(k==1?[6,4]:[]);g.beginPath();for(let i=0;i<=60;i++){const q=rayPt(rad(el),sl*i/60,p.Re);const s=o+dir*q.s;if(s<xMin||s>xMax||q.h>yMax*2)break;i?g.lineTo(X(s),Y(q.h,s)):g.moveTo(X(s),Y(q.h,s))}g.stroke()});g.setLineDash([])};
+    ray(0,1,p.ET,p.BT,'#ff5a5a');ray(p.D,-1,p.ER,p.BR,'#46c2ff')}
+  // footprints
+  const bar=(a,b,dy,col,w)=>{a=Math.max(a,xMin);b=Math.min(b,xMax);if(b<=a)return;g.strokeStyle=col;g.lineWidth=w;g.beginPath();for(let i=0;i<=30;i++){const s=a+(b-a)*i/30;i?g.lineTo(X(s),Y(p.H,s)+dy):g.moveTo(X(s),Y(p.H,s)+dy)}g.stroke();g.lineWidth=1};
+  if(p.CL){bar(r.tx[0],r.tx[1],4,'#ff5a5a',4);
+  bar(r.rx[0],r.rx[1],9,'#46c2ff',4);
+  if(r.ovLen>0){const m=(r.ov[0]+r.ov[1])/2;g.fillStyle='rgba(255,210,74,0.35)';g.fillRect(X(r.ov[0]),Y(p.H+p.T,m),X(r.ov[1])-X(r.ov[0]),Y(p.H,m)-Y(p.H+p.T,m));bar(r.ov[0],r.ov[1],14,'#ffd24a',4)}}
+  // stations
+  const st=(s,col,l)=>{g.fillStyle=col;g.beginPath();g.arc(X(s),Y(0,s),6,0,7);g.fill();g.fillText(l,X(s)-8,Y(0,s)-10)};
+  st(0,'#ff5a5a','Tx');st(p.D,'#46c2ff','Rx');
+  // haze scatter heat map
+  if(hz&&hz.P>0){let mx=0;hz.bins.forEach(v=>mx=Math.max(mx,v));
+    hz.bins.forEach((v,k)=>{const[i,j]=k.split(',').map(Number);const s=i*hz.binW,h=j*hz.binH;
+      g.fillStyle=`rgba(190,120,255,${Math.min(1,0.15+0.85*Math.sqrt(v/mx))})`;
+      g.fillRect(X(s-hz.binW/2),Y(h+hz.binH/2,s),Math.max(2,X(hz.binW)-X(0)),Math.max(2,Yr(0)-Yr(hz.binH)))});
+    g.fillStyle='#be78ff';g.fillText('■ haze scatter region',padL+4,padT+4)}
+  g.fillStyle='#8b98a5';g.fillText('vertical exaggeration ×'+(((xMax-xMin)/(W-padL-padR))/(yMax/(Hc-padT-padB))).toFixed(1),W-170,padT+4);
+}
+function niceStep(x){const p=Math.pow(10,Math.floor(Math.log10(x)));const m=x/p;return(m<1.5?1:m<3.5?2:m<7.5?5:10)*p}
+
+function drawPlot(p){
+  const c=$('plot'),dpr=devicePixelRatio||1,W=c.clientWidth,Hc=260;
+  c.width=W*dpr;c.height=Hc*dpr;const g=c.getContext('2d');g.scale(dpr,dpr);
+  const padL=38,padR=10,padT=10,padB=28;
+  const heights=[500,1000,2000,4000,8000];if(!heights.includes(p.H))heights.push(p.H);
+  const dMax=Math.max(p.D*1.5,50000),eMax=45;
+  const X=d=>padL+d/dMax*(W-padL-padR),Y=e=>Hc-padB-e/eMax*(Hc-padT-padB);
+  g.font='11px system-ui';g.strokeStyle='#1d252e';g.fillStyle='#8b98a5';
+  for(let e=0;e<=eMax;e+=5){g.beginPath();g.moveTo(padL,Y(e));g.lineTo(W-padR,Y(e));g.stroke();g.fillText(e+'°',6,Y(e)+4)}
+  const xs=niceStep(dMax/6);for(let d=0;d<=dMax;d+=xs){g.beginPath();g.moveTo(X(d),padT);g.lineTo(X(d),Hc-padB);g.stroke();g.fillText((d/1000)+'',X(d)-6,Hc-padB+14)}
+  g.fillText('km',W-padR-14,Hc-4);
+  heights.forEach(h=>{
+    const cur=h===p.H;g.strokeStyle=cur?'#ffd24a':'#4b5a68';g.lineWidth=cur?2.5:1;g.beginPath();let first=true;
+    for(let i=1;i<=300;i++){const d=dMax*i/300;const e=deg(elevFor(d/2,h,p.Re));if(e<-1)break;const yy=Y(Math.min(Math.max(e,0),eMax));first?g.moveTo(X(d),yy):g.lineTo(X(d),yy);first=false}
+    g.stroke();g.lineWidth=1;
+    if(!cur){const d=dMax*0.97,e=deg(elevFor(d/2,h,p.Re));if(e>0&&e<eMax){g.fillStyle='#6b7a88';g.fillText(h+'m',X(d)-34,Y(e)-3)}}
+  });
+  const e=deg(elevFor(p.D/2,p.H,p.Re));g.fillStyle='#ffd24a';g.beginPath();g.arc(X(p.D),Y(Math.min(Math.max(e,0),eMax)),4,0,7);g.fill();
+}
+
+function update(){
+  const p=P();
+  if(locked){$('ER').value=$('ET').value;$('BR').value=$('BT').value;p.ER=p.ET;p.BR=p.BT}
+  $('vD').textContent=(p.D/1000)+' km';$('vH').textContent=p.H+' m';$('vT').textContent=p.T+' m';$('vK').textContent=p.K.toFixed(2);
+  $('vET').textContent=p.ET.toFixed(1)+'°';$('vBT').textContent=p.BT.toFixed(1)+'°';$('vPT').textContent=p.PT+' dBm ('+fmtW(1e-3*10**(p.PT/10))+')';
+  $('vER').textContent=p.ER.toFixed(1)+'°';$('vBR').textContent=p.BR.toFixed(1)+'°';$('vAR').textContent=p.AR+' mm';$('vRHO').textContent=p.RHO.toFixed(2);
+  $('vHT').textContent=p.HT+' m';$('vHR').textContent=p.HR+' m';$('vVIS').textContent=p.VISkm.toFixed(p.VISkm<10?1:0)+' km';$('vHA').textContent=p.HA+' m';$('vG').textContent=p.G.toFixed(2);
+  const r=compute(p), hz=haze(p);
+  if(!p.CL){r.ovLen=0;r.Pr=0;}
+  const ovCls=r.ovLen>0?'ok':'bad';
+  const hzCls=hz.P>0?'ok':'bad';
+  const rows=[
+    ['<b>Haze scatter</b> received power',hz.P>0?fmtW(hz.P)+' / '+dBm(hz.P):'none (beams don\'t cross below '+(p.CL?'cloud':'20 km')+')',hzCls],
+    ['Haze: weighted mean scattering angle',hz.P>0?hz.theta.toFixed(1)+'°':'—'],
+    ['Haze: centre of scatter (dist / height)',hz.P>0?km(hz.s)+' / '+hz.h.toFixed(0)+' m':'—'],
+    ['Haze extinction at ground (850 nm)',(hz.sA*1000).toFixed(3)+' /km'],
+    ['Line-of-sight range (Tx+Rx heights)',km(hz.los),p.D<=hz.los?'ok':''],
+    ['Direct line of sight possible?',p.D<=hz.los?'YES — direct path may dominate':'no (beyond horizon)',p.D<=hz.los?'warn':''],
+    ['<b>Cloud bounce</b>',p.CL?'':'clouds off'],
+    ['Elevation for midpoint aim',r.optEl.toFixed(2)+'°',r.optEl<1?'warn':''],
+    ['Max one-hop range at this cloud height',km(r.maxRange),p.D>r.maxRange?'bad':''],
+    ['Tx footprint on cloud base',km(r.tx[0])+' → '+km(r.tx[1])],
+    ['Rx footprint on cloud base',km(r.rx[0])+' → '+km(r.rx[1])],
+    ['Common volume (overlap) length',r.ovLen>0?km(r.ovLen):'NONE',ovCls],
+    ['Beam centre miss on cloud',km(Math.abs(r.centreErr))+(r.centreErr>0?' (Tx short)':' (Tx long)')],
+    ['Slant range Tx→cloud',km(r.R1)],
+    ['Slant range cloud→Rx',km(r.R2)],
+    ['Total path',km(r.R1+r.R2)],
+    ['Scattering angle (180° = straight back)',r.scat.toFixed(1)+'°'],
+    ['Fraction of Tx light seen by Rx FOV',(r.fIn*100).toFixed(2)+' %',ovCls],
+    ['Est. received power (Lambertian)',fmtW(r.Pr)+' / '+dBm(r.Pr),ovCls],
+    ['Est. path loss',r.ovLen>0?r.loss.toFixed(1)+' dB':'∞',ovCls],
+  ];
+  $('res').innerHTML=rows.map(([a,b,c])=>`<tr><td>${a}</td><td class="${c||''}">${b}</td></tr>`).join('');
+  drawSide(p,r,hz);drawPlot(p);
+  // Eye safety
+  const Pt=1e-3*10**(p.PT/10), Om=2*Math.PI*(1-Math.cos(rad(p.BT/2))), I=Pt/Om;
+  const sd=10**p.SD, Ed=I/(sd*sd), E200=I/0.04, Ecl=I/(r.hitTx.slant**2);
+  const haz=Math.sqrt(I/100), haz2=Math.sqrt(2*I/100);
+  const rg=E200<=100?['Exempt','ok']:E200<=570?['RG1 (low)','ok']:E200<=3200?['RG2 (moderate)','warn']:['RG3 (high)','bad'];
+  const fE=e=>e>=1?e.toFixed(1)+' W/m²':e>=1e-3?(e*1e3).toFixed(2)+' mW/m²':(e*1e6).toFixed(2)+' µW/m²';
+  const fd=m=>m<1?(m*100).toFixed(0)+' cm':m<1000?m.toFixed(2)+' m':km(m);
+  $('vSD').textContent=fd(sd);
+  const srows=[
+    ['On-axis intensity',I.toFixed(1)+' W/sr'],
+    ['Hazard distance (E = 100 W/m²)',fd(haz)+' (×2 centre peak: '+fd(haz2)+')',haz2>10?'warn':'ok'],
+    ['Irradiance at '+fd(sd),fE(Ed)+'  ('+(Ed/100*100).toPrecision(2)+'% of limit)',Ed>100?'bad':'ok'],
+    ['Irradiance at 200 mm → risk group',fE(E200)+' → '+rg[0],rg[1]],
+    ['Irradiance at cloud base ('+km(r.hitTx.slant)+')',fE(Ecl),'ok'],
+  ];
+  $('safe').innerHTML=srows.map(([a,b,c])=>`<tr><td>${a}</td><td class="${c||''}">${b}</td></tr>`).join('');
+}
+ids.forEach(i=>$(i).addEventListener('input',update));$('CL').addEventListener('change',update);$('CV').addEventListener('change',update);
+$('opt').onclick=()=>{const p=P();const e=deg(elevFor(p.D/2,p.H,p.Re));$('ET').value=$('ER').value=Math.max(0,e).toFixed(1);update()};
+$('link').onclick=()=>{locked=!locked;$('link').textContent=locked?'Unlock Rx':'Lock Rx = Tx';$('ER').disabled=$('BR').disabled=locked;update()};
+addEventListener('resize',update);
+update();
+</script>
+</body>
+</html>
