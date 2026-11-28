@@ -38,7 +38,7 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = $"OpticalBeaconRx v{System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(2)}";
+        Text = $"OpticalBeaconRx {System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3)}";
         Width = 1400; Height = 900;
         Font = new Font("Segoe UI", 9);
         BuildUi();
