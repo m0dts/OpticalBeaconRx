@@ -22,6 +22,10 @@ public sealed class MainForm : Form
 
     // controls
     ComboBox cbDevice, cbRate, cbPort, cbBaud, cbFft, cbCode;
+    Label lblRate, lblDev;
+    Button btnSoundCpl;
+    DeviceWatcher _devWatch;
+    static readonly string[] AllRates = { "44100", "48000", "96000", "192000" };
     CheckBox chkInvert, chkSwap, chkAutoScale, chkAuto, chkRecWav, chkRecBb;
     NumericUpDown nuTSearch, nuTStep, nuList, nuNorm;
     TextBox txtKnown;
@@ -44,6 +48,13 @@ public sealed class MainForm : Form
         BuildUi();
         LoadSettingsToUi();
         RefreshDevices();
+        // soundcard plugged in / removed / format changed in Windows: refresh the list (not while capturing)
+        try
+        {
+            _devWatch = new DeviceWatcher(this);
+            _devWatch.Changed += () => { if (!Running) { LogMsg("Soundcards changed: list refreshed"); RefreshDevices(); } };
+        }
+        catch (Exception ex) { LogMsg("Soundcard change notifications unavailable: " + ex.Message); }
         _timer.Tick += (_, _) => OnTimer();
         _timer.Start();
         _nmea.Error += m => Ui(() => LogMsg("Serial: " + m));
@@ -62,7 +73,7 @@ public sealed class MainForm : Form
         // --- Input ---
         var gIn = Group("Input", out var tIn);
         cbDevice = Combo(); cbRate = Combo(); cbPort = Combo(); cbBaud = Combo();
-        cbRate.Items.AddRange(new object[] { "44100", "48000", "96000", "192000" });
+        cbRate.Items.AddRange(AllRates);
         cbBaud.Items.AddRange(new object[] { "4800", "9600", "19200", "38400", "57600", "115200" });
         chkInvert = new CheckBox();   // forced-negative PPS removed: polarity is always learned automatically
         chkSwap = new CheckBox { Text = "Swap L/R (PPS on left)", AutoSize = true };
@@ -83,11 +94,31 @@ public sealed class MainForm : Form
         startRow.Controls.Add(btnStart); startRow.Controls.Add(btnRefresh);
         Row(tIn, "Source", cbSource);
         Row(tIn, "Soundcard", cbDevice);
-        Row(tIn, "Stream host:port", txtStream);
+        lblDev = new Label { AutoSize = true, MaximumSize = new Size(200, 0), ForeColor = Color.Firebrick, Margin = new Padding(3, 0, 0, 4), Visible = false };
+        Row(tIn, "", lblDev);
+        Row(tIn, "Host:port", txtStream);
         Row(tIn, "Sample rate", cbRate);
+        lblRate = new Label { AutoSize = true, MaximumSize = new Size(200, 0), ForeColor = Color.DimGray, Margin = new Padding(3, 0, 0, 4) };
+        Row(tIn, "", lblRate);
+        btnSoundCpl = new Button { Text = "Sound settings...", AutoSize = true, Margin = new Padding(3, 0, 3, 6) };
+        btnSoundCpl.Click += (_, _) =>
+        {
+            // classic Sound dialog, Recording tab: device > Properties > Advanced sets the rate and channels
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("control.exe", "mmsys.cpl,,1") { UseShellExecute = true }); }
+            catch (Exception ex) { LogMsg("Could not open Sound settings: " + ex.Message); }
+        };
+        _tips.SetToolTip(btnSoundCpl, "Opens Windows' Recording devices. Select the soundcard > Properties > Advanced > Default Format " +
+            "to set its sample rate and channels. The list here updates by itself when you click Apply.");
+        Row(tIn, "", btnSoundCpl);
+        cbDevice.SelectedIndexChanged += (_, _) => DeviceChosen();
         Row(tIn, "NMEA port", cbPort);
         Row(tIn, "Baud", cbBaud);
         Row(tIn, "", startRow);
+        // Input group: short labels, so a narrow label column and wide boxes (soundcard names are long)
+        tIn.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, 78);
+        const int inW = 265;
+        cbSource.Width = cbDevice.Width = cbRate.Width = cbPort.Width = cbBaud.Width = txtStream.Width = inW;
+        lblDev.MaximumSize = lblRate.MaximumSize = new Size(inW, 0);
         nuSmooth.ValueChanged += (_, _) => { if (_rx != null) _rx.SmoothSeconds = (int)nuSmooth.Value; };
         nuOffset.ValueChanged += (_, _) => { if (_rx != null) _rx.LabelOffset = (int)nuOffset.Value; };
         chkSwap.CheckedChanged += (_, _) => { if (_rx != null) _rx.SwapChannels = chkSwap.Checked; };
@@ -754,7 +785,11 @@ public sealed class MainForm : Form
 
     void SaveSettings()
     {
-        _cfg.AudioDevice = cbDevice.SelectedItem?.ToString() ?? "";
+        if (cbDevice.SelectedIndex >= 0 && cbDevice.SelectedIndex < _devices.Count)
+        {
+            _cfg.AudioDevice = _devices[cbDevice.SelectedIndex].Name;
+            _cfg.AudioDeviceId = _devices[cbDevice.SelectedIndex].Id;
+        }
         _cfg.InputSource = StreamSelected ? "Stream" : "Soundcard";
         _cfg.SampleRate = int.Parse(cbRate.SelectedItem?.ToString() ?? "48000");
         _cfg.SerialPort = cbPort.SelectedItem?.ToString() ?? "";
@@ -785,22 +820,140 @@ public sealed class MainForm : Form
     {
         SaveSettings();
         StopCapture();
+        _devWatch?.Dispose();
         _nmea.Dispose();
         base.OnFormClosing(e);
     }
 
+    /// <summary>Sample rate list = the rate the selected soundcard runs at in Windows (shared mode; resampling is
+    /// refused, so no other rate would open). The note under it gives the other rates the card supports,
+    /// which need its default format changing in Windows, and warns about mono or unusable rates.</summary>
+    void UpdateRates()
+    {
+        if (Running || cbDevice.SelectedIndex < 0 || cbDevice.SelectedIndex >= _devices.Count) return;
+        string keep = cbRate.SelectedItem?.ToString();
+        WasapiRawCapture.FormatInfo f = null;
+        try { f = WasapiRawCapture.GetFormat(_devices[cbDevice.SelectedIndex].Id); }
+        catch (Exception ex) { LogMsg($"Could not read the format of '{cbDevice.SelectedItem}': {ex.Message}"); }
+        cbRate.Items.Clear();
+        if (f == null)
+        {
+            cbRate.Items.AddRange(AllRates);
+            cbRate.SelectedItem = keep; if (cbRate.SelectedIndex < 0) cbRate.SelectedIndex = 1;
+            lblRate.Text = "Couldn't read the soundcard's format (unplugged? try Refresh)";
+            lblRate.ForeColor = Color.Firebrick;
+            _tips.SetToolTip(lblRate, null);
+            return;
+        }
+        cbRate.Items.Add(f.Rate.ToString());
+        cbRate.SelectedIndex = 0;
+        var warn = new List<string>();
+        if (f.Rate % BasebandStore.BinsPerSec != 0) warn.Add($"{f.Rate} Hz can't be used (needs a multiple of 100)");
+        if (f.Channels < 2) warn.Add("MONO input: needs stereo (L = signal, R = PPS)");
+        string also = f.OtherRates.Count > 0 ? $"Also supports {string.Join(", ", f.OtherRates)} Hz" : "";
+        lblRate.Text = warn.Count > 0 ? string.Join(". ", warn) : (also != "" ? also + " (change with Sound settings)" : "");
+        lblRate.ForeColor = warn.Count > 0 ? Color.Firebrick : Color.DimGray;
+        _tips.SetToolTip(lblRate, $"Only the rate the soundcard runs at in Windows works: Windows resampling would spoil the PPS timing. " +
+            $"To use another rate, click Sound settings..., select {cbDevice.SelectedItem} > Properties > Advanced > Default Format, then Apply. The list here updates by itself.");
+        _tips.SetToolTip(cbRate, _tips.GetToolTip(lblRate));
+    }
+
+    bool _refreshing;
+
+    /// <summary>
+    /// Before Start: a mono input (no separate R channel for the PPS) or a rate that isn't a multiple of
+    /// 100 Hz is switched in Windows to 2 channel, 16 bit (at its rate, or 48000 Hz), as one would under
+    /// Sound settings > device > Properties > Advanced. False if it's still unusable.
+    /// </summary>
+    bool FixDeviceFormat()
+    {
+        var dev = _devices[cbDevice.SelectedIndex];
+        WasapiRawCapture.FormatInfo f;
+        try { f = WasapiRawCapture.GetFormat(dev.Id); }
+        catch { return true; }                       // can't read it: let the open report the problem
+        bool rateOk = f.Rate % BasebandStore.BinsPerSec == 0;
+        if (f.Channels >= 2 && rateOk) return true;
+
+        int rate = rateOk ? f.Rate : 48000;
+        string why = f.Channels < 2 ? "is set to 1 channel (mono)" : $"runs at {f.Rate} Hz";
+        LogMsg($"'{dev.Name}' {why} in Windows: setting its default format to 2 channel, 16 bit, {rate} Hz...");
+        try
+        {
+            WasapiRawCapture.SetStereoFormat(dev.Id, rate);
+            // Windows applies it asynchronously: wait for the new format to show
+            for (int i = 0; i < 20; i++)
+            {
+                Thread.Sleep(100);
+                f = WasapiRawCapture.GetFormat(dev.Id);
+                if (f.Channels >= 2 && f.Rate == rate) break;
+            }
+        }
+        catch (Exception ex) { LogMsg("  Windows refused the change: " + ex.Message); }
+
+        if (f.Channels >= 2 && f.Rate % BasebandStore.BinsPerSec == 0)
+        {
+            LogMsg($"  done: '{dev.Name}' is now {f.Rate} Hz, {f.Channels} channels (Windows setting changed for all programs)");
+            return true;
+        }
+        MessageBox.Show(this, $"'{dev.Name}' {why} and Windows wouldn't change it automatically.\n\n" +
+            "Click Sound settings..., select the device > Properties > Advanced and choose \"2 channel, 16 bit, 48000 Hz\".",
+            "OpticalBeaconRx", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        return false;
+    }
+
+    void ShowDeviceWarning(string text)
+    {
+        lblDev.Text = text;
+        ShowRow(lblDev, text != "" && !StreamSelected);
+    }
+
+    /// <summary>A soundcard chosen by the user: remember it at once (by ID and name), not only on exit.</summary>
+    void DeviceChosen()
+    {
+        UpdateRates();
+        if (_refreshing || cbDevice.SelectedIndex < 0 || cbDevice.SelectedIndex >= _devices.Count) return;
+        _cfg.AudioDevice = _devices[cbDevice.SelectedIndex].Name;
+        _cfg.AudioDeviceId = _devices[cbDevice.SelectedIndex].Id;
+        _cfg.Save();
+        ShowDeviceWarning("");
+    }
+
     void RefreshDevices()
     {
-        string curDev = cbDevice.SelectedItem?.ToString() ?? _cfg.AudioDevice;
+        // The card to keep: the one selected now, else the saved one (ID first: names can repeat or change)
+        string wantId = _cfg.AudioDeviceId, wantName = _cfg.AudioDevice;
+        if (cbDevice.SelectedIndex >= 0 && cbDevice.SelectedIndex < _devices.Count)
+        { wantId = _devices[cbDevice.SelectedIndex].Id; wantName = _devices[cbDevice.SelectedIndex].Name; }
+
+        _refreshing = true;
         cbDevice.Items.Clear();
         try { _devices = WasapiRawCapture.Devices(); } catch (Exception ex) { _devices = new(); LogMsg("Device list failed: " + ex.Message); }
         foreach (var d in _devices) cbDevice.Items.Add(d.Name);
-        cbDevice.SelectedItem = curDev;
-        // settings from older versions hold the (truncated) WinMM name: match on its start
-        if (cbDevice.SelectedIndex < 0 && !string.IsNullOrEmpty(curDev))
-            for (int i = 0; i < _devices.Count; i++)
-                if (_devices[i].Name.StartsWith(curDev, StringComparison.OrdinalIgnoreCase) || _devices[i].Name.Contains(curDev, StringComparison.OrdinalIgnoreCase)) { cbDevice.SelectedIndex = i; break; }
-        if (cbDevice.SelectedIndex < 0 && cbDevice.Items.Count > 0) cbDevice.SelectedIndex = 0;
+        // drop-down list wide enough for the longest name
+        int listW = cbDevice.Width;
+        foreach (var d in _devices) listW = Math.Max(listW, TextRenderer.MeasureText(d.Name, cbDevice.Font).Width + SystemInformation.VerticalScrollBarWidth + 8);
+        cbDevice.DropDownWidth = Math.Min(listW, 600);
+        _tips.SetToolTip(cbDevice, cbDevice.SelectedItem?.ToString());
+        int pick = -1;
+        if (!string.IsNullOrEmpty(wantId)) pick = _devices.FindIndex(d => d.Id == wantId);
+        if (pick < 0 && !string.IsNullOrEmpty(wantName))
+            pick = _devices.FindIndex(d => string.Equals(d.Name, wantName, StringComparison.OrdinalIgnoreCase));
+        // settings from versions before 1.2 hold the WinMM name, cut to 31 characters: match on its start
+        if (pick < 0 && wantName?.Length == 31)
+            pick = _devices.FindIndex(d => d.Name.StartsWith(wantName, StringComparison.OrdinalIgnoreCase));
+        bool missing = pick < 0 && !string.IsNullOrEmpty(wantName);
+        if (pick < 0 && _devices.Count > 0) pick = 0;
+        cbDevice.SelectedIndex = pick;
+        _refreshing = false;
+
+        if (_devices.Count == 0) ShowDeviceWarning("No soundcard inputs found");
+        else if (missing)
+        {
+            ShowDeviceWarning($"'{wantName}' not found: check the soundcard below");
+            LogMsg($"Saved soundcard '{wantName}' is not connected; '{cbDevice.SelectedItem}' selected instead. Choose the right one before Start.");
+        }
+        else ShowDeviceWarning("");
+        UpdateRates();
 
         string curPort = cbPort.SelectedItem?.ToString() ?? _cfg.SerialPort;
         cbPort.Items.Clear();
@@ -819,7 +972,7 @@ public sealed class MainForm : Form
         txtStream.Enabled = tcp && !run;
         cbRate.Enabled = cbPort.Enabled = cbBaud.Enabled = cbDevice.Enabled = !tcp && !run;
         cbSource.Enabled = !run;
-        ShowRow(txtStream, tcp); ShowRow(cbDevice, !tcp); ShowRow(cbRate, !tcp); ShowRow(cbPort, !tcp); ShowRow(cbBaud, !tcp);
+        ShowRow(txtStream, tcp); ShowRow(cbDevice, !tcp); ShowRow(cbRate, !tcp); ShowRow(lblRate, !tcp); ShowRow(btnSoundCpl, !tcp); ShowRow(lblDev, !tcp && lblDev.Text != ""); ShowRow(cbPort, !tcp); ShowRow(cbBaud, !tcp);
     }
 
     /// <summary>Show or hide a Row() control together with its label.</summary>
@@ -885,6 +1038,8 @@ public sealed class MainForm : Form
     {
         if (StreamSelected) { StartStream(); return; }
         if (cbDevice.SelectedIndex < 0) { MessageBox.Show(this, "No soundcard selected"); return; }
+        if (!FixDeviceFormat()) return;
+        UpdateRates();          // the format may have been changed in Windows since the device was chosen
         int rate = int.Parse(cbRate.SelectedItem.ToString());
         if (rate % BasebandStore.BinsPerSec != 0) { MessageBox.Show(this, "Sample rate must be a multiple of 100"); return; }
 

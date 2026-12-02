@@ -5,7 +5,8 @@ namespace OpticalBeaconRx.UI;
 public sealed class AppSettings
 {
     // Defaults = the station setup as saved on 2026-11-20 (M0DTS 2010 Hz EbNaut tests)
-    public string AudioDevice { get; set; } = "Microphone (2- USB Audio CODEC ";
+    public string AudioDevice { get; set; } = "";       // soundcard name (shown, and the fallback match)
+    public string AudioDeviceId { get; set; } = "";     // Windows endpoint ID: identifies the card even when names repeat
     public int SampleRate { get; set; } = 48000;
     public string SerialPort { get; set; } = "COM28";
     public int Baud { get; set; } = 9600;

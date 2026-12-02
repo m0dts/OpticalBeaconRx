@@ -9,7 +9,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>OpticalBeaconRx</AssemblyName>
     <RootNamespace>OpticalBeaconRx</RootNamespace>
-    <Version>1.2.1</Version>
+    <Version>1.3.0</Version>
     <Product>OpticalBeaconRx</Product>
     <Description>GPS-timed soundcard receiver for optical beacons: carrier measurement, EbNaut and Q65 decoding</Description>
   </PropertyGroup>

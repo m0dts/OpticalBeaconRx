@@ -11,14 +11,103 @@ public sealed class WasapiRawCapture : IDisposable
 {
     public record DeviceInfo(string Id, string Name);
 
+    /// <summary>
+    /// The one device enumerator for the whole program, created once and never disposed.
+    /// Windows hands every caller in a process the same enumerator object, and .NET wraps it once, as the
+    /// class of whoever created it first; a second, different class then can't be cast to it, and NAudio's
+    /// Dispose would release it for everyone. So: NAudio's wrapper, made first, shared by the device list,
+    /// change notifications and (via an interface cast) the capture code.
+    /// </summary>
+    public static readonly NAudio.CoreAudioApi.MMDeviceEnumerator Enumerator = new();
+
     /// <summary>Active capture endpoints (WASAPI friendly names, not truncated like WinMM ones).</summary>
     public static List<DeviceInfo> Devices()
     {
         var list = new List<DeviceInfo>();
-        using var en = new NAudio.CoreAudioApi.MMDeviceEnumerator();
-        foreach (var d in en.EnumerateAudioEndPoints(NAudio.CoreAudioApi.DataFlow.Capture, NAudio.CoreAudioApi.DeviceState.Active))
+        foreach (var d in Enumerator.EnumerateAudioEndPoints(NAudio.CoreAudioApi.DataFlow.Capture, NAudio.CoreAudioApi.DeviceState.Active))
             list.Add(new DeviceInfo(d.ID, d.FriendlyName));
         return list;
+    }
+
+    /// <summary>The shared enumerator as our own COM interface (interface casts work on any wrapper).</summary>
+    static IMMDeviceEnumerator ComEnumerator()
+    {
+        _ = Enumerator;   // make sure NAudio's wrapper exists first
+        return (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(MMDeviceEnumeratorClsid));
+    }
+
+    /// <summary>A device's format as this class opens it (shared mode, RAW stream: the true channel count;
+    /// without RAW Windows shows a mono input as two identical channels), which is the only rate it can
+    /// capture at since Windows resampling is refused; and the other rates the driver supports, usable
+    /// after changing the device's default format in Windows Sound settings.</summary>
+    public record FormatInfo(int Rate, int Channels, List<int> OtherRates);
+
+    public static FormatInfo GetFormat(string deviceId)
+    {
+        ComEnumerator().GetDevice(deviceId, out var dev);
+        var iid = typeof(IAudioClient2).GUID;
+        dev.Activate(ref iid, 0x17, IntPtr.Zero, out object o);
+        var client = (IAudioClient2)o;
+        try
+        {
+            var props = new AudioClientProperties { cbSize = (uint)Marshal.SizeOf<AudioClientProperties>(), Options = 1 /* RAW */ };
+            try { client.SetClientProperties(ref props); } catch { }
+            client.GetMixFormat(out IntPtr pf);
+            int rate, ch;
+            try { ch = (ushort)Marshal.ReadInt16(pf, 2); rate = Marshal.ReadInt32(pf, 4); }
+            finally { Marshal.FreeCoTaskMem(pf); }
+
+            var other = new List<int>();
+            IntPtr wf = Marshal.AllocCoTaskMem(18);
+            try
+            {
+                foreach (int r in new[] { 44100, 48000, 88200, 96000, 176400, 192000 })
+                {
+                    if (r == rate) continue;
+                    foreach (short bits in new short[] { 16, 24 })
+                    {
+                        // WAVEFORMATEX, PCM stereo
+                        short block = (short)(2 * bits / 8);
+                        Marshal.WriteInt16(wf, 0, 1); Marshal.WriteInt16(wf, 2, 2); Marshal.WriteInt32(wf, 4, r);
+                        Marshal.WriteInt32(wf, 8, r * block); Marshal.WriteInt16(wf, 12, block); Marshal.WriteInt16(wf, 14, bits);
+                        Marshal.WriteInt16(wf, 16, 0);
+                        if (client.IsFormatSupported(1 /* exclusive */, wf, out IntPtr closest) == 0) { other.Add(r); break; }
+                        if (closest != IntPtr.Zero) Marshal.FreeCoTaskMem(closest);
+                    }
+                }
+            }
+            catch { }   // the driver may refuse the query (e.g. device in exclusive use)
+            finally { Marshal.FreeCoTaskMem(wf); }
+            return new FormatInfo(rate, ch, other);
+        }
+        finally { Marshal.ReleaseComObject(client); }
+    }
+
+    /// <summary>
+    /// Set a capture device's Windows default format (Sound settings > device > Properties > Advanced >
+    /// Default Format) to stereo PCM at the given rate. Uses IPolicyConfig, the undocumented interface the
+    /// Sound control panel itself uses (Windows 7 to 11, no admin rights needed). Throws if Windows refuses.
+    /// Changes the setting for every program using the device, as the control panel does.
+    /// </summary>
+    public static void SetStereoFormat(string deviceId, int rate, short bits = 16)
+    {
+        var pc = (IPolicyConfig)Activator.CreateInstance(Type.GetTypeFromCLSID(PolicyConfigClsid));
+        IntPtr dev = MakeFormat(rate, 2, bits, false), mix = MakeFormat(rate, 2, 32, true);
+        try { Marshal.ThrowExceptionForHR(pc.SetDeviceFormat(deviceId, dev, mix)); }
+        finally { Marshal.FreeCoTaskMem(dev); Marshal.FreeCoTaskMem(mix); Marshal.ReleaseComObject(pc); }
+    }
+
+    // WAVEFORMATEXTENSIBLE (40 bytes), front left + right
+    static IntPtr MakeFormat(int rate, short ch, short bits, bool isFloat)
+    {
+        IntPtr p = Marshal.AllocCoTaskMem(40);
+        short block = (short)(ch * bits / 8);
+        Marshal.WriteInt16(p, 0, unchecked((short)0xFFFE)); Marshal.WriteInt16(p, 2, ch); Marshal.WriteInt32(p, 4, rate);
+        Marshal.WriteInt32(p, 8, rate * block); Marshal.WriteInt16(p, 12, block); Marshal.WriteInt16(p, 14, bits);
+        Marshal.WriteInt16(p, 16, 22); Marshal.WriteInt16(p, 18, bits); Marshal.WriteInt32(p, 20, 3);
+        var sub = new Guid(isFloat ? "00000003-0000-0010-8000-00aa00389b71" : "00000001-0000-0010-8000-00aa00389b71").ToByteArray();
+        Marshal.Copy(sub, 0, p + 24, 16);
+        return p;
     }
 
     /// <summary>(left, right, frames) — the arrays are reused between calls.</summary>
@@ -69,8 +158,7 @@ public sealed class WasapiRawCapture : IDisposable
         bool started = false;
         try
         {
-            var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-            en.GetDevice(_id, out var dev);
+            ComEnumerator().GetDevice(_id, out var dev);
             var iid = typeof(IAudioClient2).GUID;
             dev.Activate(ref iid, 0x17 /* CLSCTX_ALL */, IntPtr.Zero, out object o);
             client = (IAudioClient2)o;
@@ -198,7 +286,18 @@ public sealed class WasapiRawCapture : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     struct PropertyKey { public Guid fmtid; public int pid; }
 
-    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCom { }
+    static readonly Guid MMDeviceEnumeratorClsid = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
+    static readonly Guid PolicyConfigClsid = new("870af99c-171d-4f9e-af0d-e63df40c2bc9");   // CPolicyConfigClient
+
+    // Undocumented (used by the Sound control panel); vtable order matters, only SetDeviceFormat is called.
+    [ComImport, Guid("f8679f50-850a-41cf-9c72-430f290290c8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPolicyConfig
+    {
+        [PreserveSig] int GetMixFormat([MarshalAs(UnmanagedType.LPWStr)] string id, out IntPtr format);
+        [PreserveSig] int GetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, int useDefault, out IntPtr format);
+        [PreserveSig] int ResetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id);
+        [PreserveSig] int SetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr endpointFormat, IntPtr mixFormat);
+    }
 
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IMMDeviceEnumerator
