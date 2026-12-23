@@ -618,18 +618,19 @@ public sealed class MainForm : Form
         cols.Controls.Add(lblSats); cols.Controls.Add(flow);
         var bDetect = new Button { Text = "Detect module", AutoSize = true };
         lblGpsId = new Label { AutoSize = true, MaximumSize = new Size(520, 0), Font = new Font("Segoe UI", 11, FontStyle.Bold), Margin = new Padding(0, 8, 0, 4), Text = "Module: not yet identified" };
-        lblTp = new Label { AutoSize = true, MaximumSize = new Size(520, 0), Text =
-            "Sends identification queries for u-blox (UBX MON-VER), MediaTek ($PMTK605), CASIC/AT6558 ($PCAS06,0) and SiRF ($PSRF125), " +
-            "and reports which one answers. Runs automatically when the GPS port opens." };
-        flow.Controls.Add(bDetect); flow.Controls.Add(lblGpsId); flow.Controls.Add(lblTp);
+        lblTp = new Label { AutoSize = true, MaximumSize = new Size(520, 0) };
+        _tips.SetToolTip(bDetect, "Sends identification queries for u-blox (UBX MON-VER), MediaTek ($PMTK605), CASIC/AT6558 ($PCAS06,0) and SiRF ($PSRF125), " +
+            "and reports which one answers. Runs automatically when the GPS port opens.");
         // u-blox timepulse width (as vlfrx-tools vtubx -P): ~2 ms suits centroid timing with an RC-shaped PPS
-        var tpRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 10, 0, 0) };
+        var tpRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+        tpRow.Controls.Add(bDetect);
         nuTpMs = Num(0.1m, 500, 1, 0.5m); nuTpMs.Width = 60; nuTpMs.Value = 2;
         var bTpWrite = new Button { Text = "Write u-blox PPS", AutoSize = true };
         var bTpSave = new Button { Text = "Save to GPS", AutoSize = true };
-        tpRow.Controls.Add(new Label { Text = "u-blox PPS width (ms):", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
+        tpRow.Controls.Add(new Label { Text = "u-blox PPS width (ms):", AutoSize = true, Margin = new Padding(12, 8, 4, 0) });
         tpRow.Controls.Add(nuTpMs); tpRow.Controls.Add(bTpWrite); tpRow.Controls.Add(bTpSave);
-        flow.Controls.Add(tpRow);
+        // buttons first, then the write/save result, so both show without scrolling
+        flow.Controls.Add(tpRow); flow.Controls.Add(lblTp); flow.Controls.Add(lblGpsId);
         bTpWrite.Click += async (_, _) => await WriteUbloxPpsAsync();
         bTpSave.Click += async (_, _) =>
         {

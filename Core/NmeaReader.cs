@@ -288,13 +288,12 @@ public sealed class NmeaReader : IDisposable
     public double Lat { get; private set; } = double.NaN;
     public double Lon { get; private set; } = double.NaN;
     public double AltM { get; private set; } = double.NaN;
-    readonly Dictionary<string, int> _gsvByTalker = new();
-
     // per satellite system, for the GPS module tab
     static readonly string[] SystemNames = { "GPS", "GLONASS", "Galileo", "BeiDou", "QZSS", "NavIC" };
-    readonly int[] _sysView = new int[6], _sysUsed = new int[6];
-    readonly bool[] _sysSeen = new bool[6];
-    readonly List<int>[] _sysCn0 = { new(), new(), new(), new(), new(), new() };   // dB-Hz of satellites being received
+    readonly int[] _sysUsed = new int[6];
+    // satellites listed in GSV: id -> dB-Hz (0 = visible but not received)
+    readonly Dictionary<int, int>[] _sysSats = { new(), new(), new(), new(), new(), new() };
+    readonly bool[] _gsvStale = new bool[6];     // a new report has begun: the next GSV of this system replaces the list
     bool _lastWasGsa;
 
     static int SystemOf(string talker) => talker switch { "GP" => 0, "GL" => 1, "GA" => 2, "GB" or "BD" => 3, "GQ" or "QZ" => 4, "GI" => 5, _ => -1 };
@@ -312,15 +311,22 @@ public sealed class NmeaReader : IDisposable
                 {
                     if (!int.TryParse(f[i], out int sv)) continue;
                     int s = sys >= 0 ? sys : sv is >= 65 and <= 96 ? 1 : 0;   // older GN sentences: GLONASS is 65-96
-                    _sysUsed[s]++; _sysSeen[s] = true;
+                    _sysUsed[s]++;
                 }
             }
-            else if (type == "GSV" && f.Length > 3 && SystemOf(f[0][1..3]) is >= 0 and var s && int.TryParse(f[3], out int view))
+            else if (type is "RMC" or "GGA") Array.Fill(_gsvStale, true);
+            else if (type == "GSV" && f.Length > 3 && SystemOf(f[0][1..3]) is >= 0 and var s)
             {
-                _sysSeen[s] = true; _sysView[s] = view;
-                if (f[2] == "1") _sysCn0[s].Clear();
+                // One report can hold several GSV sets per system: one per signal, and on the u-blox M10 another
+                // for visible satellites that aren't received. Merge them by satellite number.
+                if (_gsvStale[s]) { _sysSats[s].Clear(); _gsvStale[s] = false; }
                 for (int i = 4; i + 3 < f.Length; i += 4)
-                    if (int.TryParse(f[i + 3], out int cn0) && cn0 > 0) _sysCn0[s].Add(cn0);
+                {
+                    if (!int.TryParse(f[i], out int sv)) continue;
+                    int.TryParse(f[i + 3], out int cn0);
+                    _sysSats[s][sv] = Math.Max(cn0, _sysSats[s].GetValueOrDefault(sv));
+                }
+                SatsInView = _sysSats.Sum(d => d.Count);
             }
             _lastWasGsa = type == "GSA";
         }
@@ -332,8 +338,8 @@ public sealed class NmeaReader : IDisposable
         {
             LastAnyArrival = double.NaN; RmcStatus = ""; FixMode = ""; FixQuality = SatsUsed = SatsInView = -1;
             Hdop = Lat = Lon = AltM = double.NaN;
-            _gsvByTalker.Clear(); Array.Clear(_sysView); Array.Clear(_sysUsed); Array.Clear(_sysSeen);
-            foreach (var l in _sysCn0) l.Clear();
+            Array.Clear(_sysUsed);
+            foreach (var d in _sysSats) d.Clear();
         }
     }
 
@@ -350,13 +356,15 @@ public sealed class NmeaReader : IDisposable
         if (fix && !double.IsNaN(Hdop)) sb.Append($"   HDOP {Hdop:0.0}");
         sb.Append('\n');
         if (fix && !double.IsNaN(Lat)) sb.Append($"{Lat:0.0000}, {Lon:0.0000}{(double.IsNaN(AltM) ? "" : $"   {AltM:0} m")}\n");
-        sb.Append($"\n{"",-9}{"Using",6}{"Signal",8}{"Visible",9}{"Best",6}{"Mean",6}  dB-Hz\n");
+        sb.Append($"{"",-9}{"Using",6}{"Signal",8}{"Visible",9}{"Best",6}{"Mean",6}  dB-Hz\n");
         void Row(string name, int used, int view, List<int> cn0) => sb.Append(
             $"{name,-9}{used,6}{cn0.Count,8}{view,9}{(cn0.Count > 0 ? cn0.Max().ToString() : "-"),6}{(cn0.Count > 0 ? cn0.Average().ToString("0") : "-"),6}\n");
         lock (_lock)
         {
-            for (int s = 0; s < 6; s++) if (_sysSeen[s]) Row(SystemNames[s], _sysUsed[s], _sysView[s], _sysCn0[s]);
-            Row("Total", _sysUsed.Sum(), _sysView.Sum(), _sysCn0.SelectMany(x => x).ToList());
+            static List<int> Heard(IEnumerable<int> cn0) => cn0.Where(c => c > 0).ToList();
+            Row("Total", _sysUsed.Sum(), _sysSats.Sum(d => d.Count), Heard(_sysSats.SelectMany(d => d.Values)));
+            for (int s = 0; s < 6; s++)
+                if (_sysUsed[s] > 0 || _sysSats[s].Count > 0) Row(SystemNames[s], _sysUsed[s], _sysSats[s].Count, Heard(_sysSats[s].Values));
         }
         return sb.ToString().TrimEnd();
     }
@@ -381,11 +389,6 @@ public sealed class NmeaReader : IDisposable
                 }
             }
             else if (type == "GSA" && f.Length > 2) FixMode = f[2] switch { "3" => "3D", "2" => "2D", _ => "none" };
-            else if (type == "GSV" && f.Length > 3 && int.TryParse(f[3], out int v))
-            {
-                _gsvByTalker[f[0][1..3]] = v;
-                SatsInView = _gsvByTalker.Values.Sum();
-            }
         }
         catch { }
     }
