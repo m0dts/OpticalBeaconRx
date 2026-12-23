@@ -604,16 +604,21 @@ public sealed class MainForm : Form
 
     // ---------------- GPS module tab ----------------
 
-    Label lblTp, lblGpsId;
+    Label lblTp, lblGpsId, lblSats;
     bool _detecting;
 
     TabPage BuildGpsTab()
     {
         var pg = new TabPage("GPS module") { AutoScroll = true };
-        var flow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8) };
+        var cols = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
+        var flow = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(8) };
+        lblSats = new Label { AutoSize = true, Font = new Font("Consolas", 10), Margin = new Padding(8, 12, 12, 8) };
+        _tips.SetToolTip(lblSats, "Using = in the position/time solution, Signal = being received, Visible = above the horizon. " +
+            "Best and Mean are signal strengths: about 35 dB-Hz and up is good.");
+        cols.Controls.Add(lblSats); cols.Controls.Add(flow);
         var bDetect = new Button { Text = "Detect module", AutoSize = true };
-        lblGpsId = new Label { AutoSize = true, Font = new Font("Segoe UI", 11, FontStyle.Bold), Margin = new Padding(0, 8, 0, 4), Text = "Module: not yet identified" };
-        lblTp = new Label { AutoSize = true, MaximumSize = new Size(1000, 0), Text =
+        lblGpsId = new Label { AutoSize = true, MaximumSize = new Size(520, 0), Font = new Font("Segoe UI", 11, FontStyle.Bold), Margin = new Padding(0, 8, 0, 4), Text = "Module: not yet identified" };
+        lblTp = new Label { AutoSize = true, MaximumSize = new Size(520, 0), Text =
             "Sends identification queries for u-blox (UBX MON-VER), MediaTek ($PMTK605), CASIC/AT6558 ($PCAS06,0) and SiRF ($PSRF125), " +
             "and reports which one answers. Runs automatically when the GPS port opens." };
         flow.Controls.Add(bDetect); flow.Controls.Add(lblGpsId); flow.Controls.Add(lblTp);
@@ -626,15 +631,26 @@ public sealed class MainForm : Form
         tpRow.Controls.Add(nuTpMs); tpRow.Controls.Add(bTpWrite); tpRow.Controls.Add(bTpSave);
         flow.Controls.Add(tpRow);
         bTpWrite.Click += async (_, _) => await WriteUbloxPpsAsync();
-        bTpSave.Click += (_, _) =>
+        bTpSave.Click += async (_, _) =>
         {
             if (!_nmea.Identity.StartsWith("u-blox")) { lblTp.Text = "Save is for u-blox modules - run Detect module first."; return; }
             if (MessageBox.Show(this, "Save the u-blox module's current configuration (including the PPS) to its battery-backed memory / flash?",
                     "Save GPS config", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-            try { if (EnsureGpsPort()) { _nmea.SendUbx(0x06, 0x09, Ubx.SaveConfigPayload()); lblTp.Text = "Save sent - look for GPS ACK CFG-CFG in Debug."; } }
+            try
+            {
+                if (!EnsureGpsPort()) return;
+                _nmea.SendUbx(0x06, 0x09, _nmea.IsUbloxM10 ? Ubx.SaveConfigPayloadM10() : Ubx.SaveConfigPayload());
+                lblTp.Text = "Save sent...";
+                lblTp.Text = await WaitAckAsync(0x06, 0x09) switch
+                {
+                    true => "Saved." + (_nmea.IsUbloxM10 ? " Without flash memory on the module, this lasts only while its backup battery holds." : ""),
+                    false => "The module rejected the save.",
+                    _ => "No answer to the save - check the wire from the adapter TX to the GPS RX."
+                };
+            }
             catch (Exception ex) { lblTp.Text = "Save failed: " + ex.Message; }
         };
-        pg.Controls.Add(flow);
+        pg.Controls.Add(cols);
         bDetect.Click += async (_, _) => await DetectModuleAsync();
         _nmea.UbxMessage += m => Ui(() => LogMsg(m));
         return pg;
@@ -665,9 +681,10 @@ public sealed class MainForm : Form
             string result;
             if (_nmea.Identity != "") result = _nmea.Identity;
             else if (_nmea.BytesReceived == bytesBefore) result = "no data from the port: check COM port, baud rate and the GPS TX wire";
+            else if (double.IsNaN(_nmea.LastAnyArrival)) result = "data is arriving but isn't readable: wrong baud rate? Try 9600, or 38400 for a u-blox M10.";
             else result = $"no reply to any query (u-blox, MediaTek, CASIC, SiRF). NMEA style: {(_nmea.NmeaStyle == "" ? "unknown" : _nmea.NmeaStyle)}. " +
                           "Most likely the USB-serial adapter TX -> GPS RX wire is not connected, so the module never hears the queries.";
-            lblGpsId.Text = "Module: " + result;
+            lblGpsId.Text = "Module: " + (_nmea.Board != "" ? _nmea.Board + "\n" : "") + result;
             LogMsg("GPS module: " + result);
         }
         catch (Exception ex) { lblGpsId.Text = "Module: detect failed - " + ex.Message; LogMsg("GPS detect failed: " + ex.Message); }
@@ -687,15 +704,27 @@ public sealed class MainForm : Form
             double ms = (double)nuTpMs.Value;
             var c = Ubx.TimepulseConfig.OnePps(0, false, true, 50);
             c.PulseLenLockedUs = (uint)Math.Round(ms * 1000);       // fractional ms allowed
-            _nmea.SendUbx(0x06, 0x31, Ubx.BuildTp5(c));
-            LogMsg($"u-blox PPS set to {ms} ms: " + c);
+            // The M10 has no CFG-TP5: it takes the same settings as configuration items
+            bool m10 = _nmea.IsUbloxM10;
+            byte setId = m10 ? (byte)0x8A : (byte)0x31, getId = m10 ? (byte)0x8B : (byte)0x31;
+            _nmea.SendUbx(0x06, setId, m10 ? Ubx.BuildTpValset(c) : Ubx.BuildTp5(c));
+            LogMsg($"u-blox{(m10 ? " M10" : "")} PPS, sending {ms} ms: " + c);
             lblTp.Text = $"Sent: 1 PPS, {ms} ms, rising edge on the UTC second. Reading back...";
-            await Task.Delay(400);
-            _nmea.SendUbx(0x06, 0x31, Array.Empty<byte>());           // poll back; reply shows in Debug
-            await Task.Delay(800);
-            lblTp.Text = _nmea.LastTp5 != null ? "Module reports: " + _nmea.LastTp5 : "No read-back reply - check Debug for ACK/NAK.";
+            if (await WaitAckAsync(0x06, setId) == false) { lblTp.Text = "The module rejected the PPS setting - see Debug."; return; }
+            _nmea.ClearTp5();
+            _nmea.SendUbx(0x06, getId, m10 ? Ubx.PollTpValgetPayload() : Array.Empty<byte>());   // read back; reply shows in Debug
+            for (int i = 0; i < 15 && _nmea.LastTp5 == null; i++) await Task.Delay(100);
+            lblTp.Text = _nmea.LastTp5 != null ? "Module reports: " + _nmea.LastTp5 + ". Press Save to GPS to keep it after power-off."
+                                               : "No read-back reply - check Debug for ACK/NAK.";
         }
         catch (Exception ex) { lblTp.Text = "Write failed: " + ex.Message; }
+    }
+
+    /// <summary>Wait for the module to accept (true) or reject (false) a UBX message; null if it doesn't answer.</summary>
+    async Task<bool?> WaitAckAsync(byte cls, byte id)
+    {
+        for (int i = 0; i < 15 && _nmea.AckFor(cls, id) == null; i++) await Task.Delay(100);   // u-blox: within one second
+        return _nmea.AckFor(cls, id);
     }
 
     bool EnsureGpsPort()
@@ -870,16 +899,25 @@ public sealed class MainForm : Form
         var dev = _devices[cbDevice.SelectedIndex];
         WasapiRawCapture.FormatInfo f;
         try { f = WasapiRawCapture.GetFormat(dev.Id); }
-        catch { return true; }                       // can't read it: let the open report the problem
+        catch (Exception ex) { LogMsg($"Couldn't read the format of '{dev.Name}' (0x{ex.HResult:X8}): {ex.Message}"); return true; }   // let the open report the problem
         bool rateOk = f.Rate % BasebandStore.BinsPerSec == 0;
         if (f.Channels >= 2 && rateOk) return true;
 
         int rate = rateOk ? f.Rate : 48000;
         string why = f.Channels < 2 ? "is set to 1 channel (mono)" : $"runs at {f.Rate} Hz";
         LogMsg($"'{dev.Name}' {why} in Windows: setting its default format to 2 channel, 16 bit, {rate} Hz...");
+        short bits = 16;
         try
         {
-            WasapiRawCapture.SetStereoFormat(dev.Id, rate);
+            bits = WasapiRawCapture.StereoBits(dev.Id, rate);
+            LogMsg(bits == 0 ? $"  driver does not report stereo at {rate} Hz (exclusive-mode check); trying anyway"
+                             : $"  driver supports stereo, {bits} bit, at {rate} Hz");
+            if (bits == 0) bits = 16;
+        }
+        catch (Exception ex) { LogMsg("  stereo check failed: " + ex.Message); }
+        try
+        {
+            WasapiRawCapture.SetStereoFormat(dev.Id, rate, bits);
             // Windows applies it asynchronously: wait for the new format to show
             for (int i = 0; i < 20; i++)
             {
@@ -888,16 +926,16 @@ public sealed class MainForm : Form
                 if (f.Channels >= 2 && f.Rate == rate) break;
             }
         }
-        catch (Exception ex) { LogMsg("  Windows refused the change: " + ex.Message); }
+        catch (Exception ex) { LogMsg($"  Windows refused the change (0x{ex.HResult:X8}): {ex.Message}"); }
+        if (f.Channels < 2) LogMsg($"  after the change Windows still reports {f.Channels} channel(s), {f.Rate} Hz");
 
         if (f.Channels >= 2 && f.Rate % BasebandStore.BinsPerSec == 0)
         {
             LogMsg($"  done: '{dev.Name}' is now {f.Rate} Hz, {f.Channels} channels (Windows setting changed for all programs)");
             return true;
         }
-        MessageBox.Show(this, $"'{dev.Name}' {why} and Windows wouldn't change it automatically.\n\n" +
-            "Click Sound settings..., select the device > Properties > Advanced and choose \"2 channel, 16 bit, 48000 Hz\".",
-            "OpticalBeaconRx", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        LogMsg($"  '{dev.Name}' {why} and Windows wouldn't change it: falling back to exclusive mode. " +
+               "To use shared mode again, set Sound settings > device > Properties > Advanced to \"2 channel, 16 bit, 48000 Hz\".");
         return false;
     }
 
@@ -1038,9 +1076,15 @@ public sealed class MainForm : Form
     {
         if (StreamSelected) { StartStream(); return; }
         if (cbDevice.SelectedIndex < 0) { MessageBox.Show(this, "No soundcard selected"); return; }
-        if (!FixDeviceFormat()) return;
-        UpdateRates();          // the format may have been changed in Windows since the device was chosen
-        int rate = int.Parse(cbRate.SelectedItem.ToString());
+        // If Windows' default format can't be made stereo, fall back to exclusive mode (direct to the driver)
+        bool exclusive = !FixDeviceFormat();
+        int rate;
+        if (exclusive) rate = int.TryParse(cbRate.SelectedItem?.ToString(), out int rr) && rr % BasebandStore.BinsPerSec == 0 ? rr : 48000;
+        else
+        {
+            UpdateRates();          // the format may have been changed in Windows since the device was chosen
+            rate = int.Parse(cbRate.SelectedItem.ToString());
+        }
         if (rate % BasebandStore.BinsPerSec != 0) { MessageBox.Show(this, "Sample rate must be a multiple of 100"); return; }
 
         string port = cbPort.SelectedItem?.ToString();
@@ -1063,7 +1107,22 @@ public sealed class MainForm : Form
 
         try
         {
-            _wave = new WasapiRawCapture(_devices[cbDevice.SelectedIndex].Id, rate);
+            string devId = _devices[cbDevice.SelectedIndex].Id;
+            if (!exclusive)
+            {
+                // the shared open can still find mono (e.g. the format read failed): try it, fall back if refused
+                var probe = new WasapiRawCapture(devId, rate);
+                try { probe.Start(); probe.Stop(); }
+                catch (Exception ex)
+                {
+                    LogMsg("Shared-mode open failed: " + ex.Message + " Trying exclusive mode.");
+                    exclusive = true;
+                }
+            }
+            if (exclusive)
+                LogMsg($"Opening '{cbDevice.SelectedItem}' in exclusive mode (direct to the driver, stereo {rate} Hz). " +
+                       "Other programs can't use this input while OpticalBeaconRx is running.");
+            _wave = new WasapiRawCapture(devId, rate, exclusive);
             var rx = _rx;
             int procErrors = 0;
             _wave.DataAvailable += (l, r, frames) =>
@@ -1089,6 +1148,11 @@ public sealed class MainForm : Form
         {
             LogMsg("Audio open failed: " + ex.Message);
             _wave?.Dispose(); _wave = null; _rx = null; _nmea.Close();
+            MessageBox.Show(this, $"Couldn't open '{cbDevice.SelectedItem}':\n{ex.Message}\n\n" +
+                (exclusive ? "Exclusive mode was refused: close other programs using this input, and check Sound settings > device > Properties > " +
+                             "Advanced > \"Allow applications to take exclusive control\". Or set Default Format there to \"2 channel, 16 bit, 48000 Hz\"."
+                           : "See the Debug tab for details."),
+                "OpticalBeaconRx", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         btnStart.Text = "Stop"; btnStart.BackColor = Color.FromArgb(250, 200, 200);
@@ -1242,6 +1306,12 @@ public sealed class MainForm : Form
         }
         else { lblStatus.StatusText = "Stopped"; lblStatus.Warning = ""; UpdateSlotProgress(); wf.Progress = double.NaN; UpdateBanner(); }
 
+
+        if (lblSats != null)
+        {
+            string st = _nmea.SatelliteText(NmeaReader.Now);
+            if (lblSats.Text != st) lblSats.Text = st;
+        }
 
         // progress and auto decode
         double dur = MessageDuration(out _);

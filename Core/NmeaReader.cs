@@ -24,6 +24,7 @@ public sealed class NmeaReader : IDisposable
     public void Open(string portName, int baud)
     {
         Close();
+        ResetStatus();
         _port = new SerialPort(portName, baud) { NewLine = "\n", ReadTimeout = 500 };
         _port.DataReceived += OnData;
         _port.Open();
@@ -102,6 +103,15 @@ public sealed class NmeaReader : IDisposable
 
     public event Action<string> UbxMessage;          // human-readable ACK/NAK/config reports
     public Ubx.TimepulseConfig LastTp5 { get; private set; }
+    public void ClearTp5() => LastTp5 = null;
+    /// <summary>u-blox M10, from its MON-VER reply: configured with CFG-VALSET instead of CFG-TP5.</summary>
+    public bool IsUbloxM10 { get; private set; }
+    /// <summary>Board name ("" if unknown). u-blox's own modules report MOD=...; boards built on the bare M10 chip,
+    /// such as the Quescan G10A-F30, don't, so those can only be named as a type.</summary>
+    public string Board { get; private set; } = "";
+    readonly Dictionary<int, bool> _acks = new();   // (class << 8 | id) -> accepted
+    /// <summary>Whether the module accepted (true) or rejected (false) this message since it was last sent; null = no answer.</summary>
+    public bool? AckFor(byte cls, byte id) { lock (_lock) return _acks.TryGetValue(cls << 8 | id, out bool ok) ? ok : null; }
 
     public long BytesReceived { get; private set; }
     public long BinaryBytes { get; private set; }
@@ -122,12 +132,21 @@ public sealed class NmeaReader : IDisposable
         if (cls == 0x05)
         {
             string what = len >= 2 ? Ubx.Name(payload[0], payload[1]) : "?";
+            if (len >= 2) lock (_lock) _acks[payload[0] << 8 | payload[1]] = id == 1;
             UbxMessage?.Invoke(id == 1 ? $"GPS ACK {what}" : $"GPS NAK {what} (rejected)");
         }
         else if (cls == 0x06 && id == 0x31 && len >= 32)
         {
             LastTp5 = Ubx.ParseTp5(payload);
             UbxMessage?.Invoke("GPS timepulse: " + LastTp5);
+        }
+        else if (cls == 0x06 && id == 0x8B)
+        {
+            if (Ubx.ParseTpValget(payload) is { } tp)
+            {
+                LastTp5 = tp;
+                UbxMessage?.Invoke("GPS timepulse: " + tp);
+            }
         }
         else if (cls == 0x06 && id == 0x07 && len >= 20)
         {
@@ -143,7 +162,10 @@ public sealed class NmeaReader : IDisposable
             string Str(int o, int l) => o + l <= payload.Length ? Encoding.ASCII.GetString(payload, o, l).Split('\0')[0].Trim() : "";
             var ext = new List<string>();
             for (int o = 40; o + 30 <= payload.Length; o += 30) { var e = Str(o, 30); if (e != "") ext.Add(e); }
-            Identity = $"u-blox: SW {Str(0, 30)}, HW {Str(30, 10)}{(ext.Count > 0 ? ", " + string.Join(", ", ext) : "")}";
+            IsUbloxM10 = Ubx.IsM10(Str(30, 10), ext);
+            string mod = ext.Find(e => e.StartsWith("MOD="));
+            Board = mod != null ? mod[4..] : IsUbloxM10 ? "G10A-F30 or similar" : "";
+            Identity = $"u-blox{(IsUbloxM10 ? " M10" : "")}: SW {Str(0, 30)}, HW {Str(30, 10)}{(ext.Count > 0 ? ", " + string.Join(", ", ext) : "")}";
             UbxMessage?.Invoke("GPS identity: " + Identity);
         }
     }
@@ -152,6 +174,7 @@ public sealed class NmeaReader : IDisposable
     {
         if (!IsOpen) throw new InvalidOperationException("GPS serial port not open");
         var f = Ubx.Frame(cls, id, payload);
+        lock (_lock) _acks.Remove(cls << 8 | id);
         _port.Write(f, 0, f.Length);
         if (LogUbxHex) UbxMessage?.Invoke($"GPS <- UBX {Ubx.Name(cls, id)}: {Hex(f)}");
     }
@@ -171,7 +194,7 @@ public sealed class NmeaReader : IDisposable
     /// <summary>Best guess from the NMEA output style (no query needed).</summary>
     public string NmeaStyle { get; private set; } = "";
     public string ChipType => Identity != "" ? Identity : NmeaStyle;
-    public void ClearIdentity() => Identity = "";
+    public void ClearIdentity() { Identity = ""; Board = ""; IsUbloxM10 = false; }
 
     bool _sawVtg;
 
@@ -237,6 +260,7 @@ public sealed class NmeaReader : IDisposable
         LastAnyArrival = arrival;
         DetectChip(type, f);
         ParseStatus(type, f, arrival);
+        try { ParseSatellites(type, f); } catch { }
         double? utc = null;
         try
         {
@@ -265,6 +289,77 @@ public sealed class NmeaReader : IDisposable
     public double Lon { get; private set; } = double.NaN;
     public double AltM { get; private set; } = double.NaN;
     readonly Dictionary<string, int> _gsvByTalker = new();
+
+    // per satellite system, for the GPS module tab
+    static readonly string[] SystemNames = { "GPS", "GLONASS", "Galileo", "BeiDou", "QZSS", "NavIC" };
+    readonly int[] _sysView = new int[6], _sysUsed = new int[6];
+    readonly bool[] _sysSeen = new bool[6];
+    readonly List<int>[] _sysCn0 = { new(), new(), new(), new(), new(), new() };   // dB-Hz of satellites being received
+    bool _lastWasGsa;
+
+    static int SystemOf(string talker) => talker switch { "GP" => 0, "GL" => 1, "GA" => 2, "GB" or "BD" => 3, "GQ" or "QZ" => 4, "GI" => 5, _ => -1 };
+
+    void ParseSatellites(string type, string[] f)
+    {
+        lock (_lock)
+        {
+            if (type == "GSA" && f.Length >= 15)
+            {
+                if (!_lastWasGsa) Array.Clear(_sysUsed);          // first GSA of a new report
+                // NMEA 4.10+ ends with the system ID (1 GPS, 2 GLONASS, 3 Galileo, 4 BeiDou, 5 QZSS, 6 NavIC)
+                int sys = f.Length > 18 && int.TryParse(f[18], NumberStyles.HexNumber, null, out int id) && id is >= 1 and <= 6 ? id - 1 : SystemOf(f[0][1..3]);
+                for (int i = 3; i <= 14; i++)
+                {
+                    if (!int.TryParse(f[i], out int sv)) continue;
+                    int s = sys >= 0 ? sys : sv is >= 65 and <= 96 ? 1 : 0;   // older GN sentences: GLONASS is 65-96
+                    _sysUsed[s]++; _sysSeen[s] = true;
+                }
+            }
+            else if (type == "GSV" && f.Length > 3 && SystemOf(f[0][1..3]) is >= 0 and var s && int.TryParse(f[3], out int view))
+            {
+                _sysSeen[s] = true; _sysView[s] = view;
+                if (f[2] == "1") _sysCn0[s].Clear();
+                for (int i = 4; i + 3 < f.Length; i += 4)
+                    if (int.TryParse(f[i + 3], out int cn0) && cn0 > 0) _sysCn0[s].Add(cn0);
+            }
+            _lastWasGsa = type == "GSA";
+        }
+    }
+
+    void ResetStatus()
+    {
+        lock (_lock)
+        {
+            LastAnyArrival = double.NaN; RmcStatus = ""; FixMode = ""; FixQuality = SatsUsed = SatsInView = -1;
+            Hdop = Lat = Lon = AltM = double.NaN;
+            _gsvByTalker.Clear(); Array.Clear(_sysView); Array.Clear(_sysUsed); Array.Clear(_sysSeen);
+            foreach (var l in _sysCn0) l.Clear();
+        }
+    }
+
+    /// <summary>Multi-line fix and satellite table for a fixed-pitch label.</summary>
+    public string SatelliteText(double now)
+    {
+        if (!IsOpen && double.IsNaN(LastAnyArrival)) return "GPS port not open.\nPress Start or Detect module.";
+        if (double.IsNaN(LastAnyArrival)) return BytesReceived > 0 ? "No readable NMEA from the port:\ncheck the baud rate." : "No data from the port.";
+        double age = now - LastAnyArrival;
+        if (age > 5) return $"No NMEA for {age:0} s{(IsOpen ? "" : " (port closed)")}";
+        bool fix = FixQuality > 0 || (FixQuality < 0 && RmcStatus == "A");
+        var sb = new StringBuilder();
+        sb.Append(fix ? $"Fix: {(FixMode is "" or "none" ? "yes" : FixMode)}{(FixQuality == 2 ? " (DGPS/SBAS)" : "")}" : "Fix: NONE");
+        if (fix && !double.IsNaN(Hdop)) sb.Append($"   HDOP {Hdop:0.0}");
+        sb.Append('\n');
+        if (fix && !double.IsNaN(Lat)) sb.Append($"{Lat:0.0000}, {Lon:0.0000}{(double.IsNaN(AltM) ? "" : $"   {AltM:0} m")}\n");
+        sb.Append($"\n{"",-9}{"Using",6}{"Signal",8}{"Visible",9}{"Best",6}{"Mean",6}  dB-Hz\n");
+        void Row(string name, int used, int view, List<int> cn0) => sb.Append(
+            $"{name,-9}{used,6}{cn0.Count,8}{view,9}{(cn0.Count > 0 ? cn0.Max().ToString() : "-"),6}{(cn0.Count > 0 ? cn0.Average().ToString("0") : "-"),6}\n");
+        lock (_lock)
+        {
+            for (int s = 0; s < 6; s++) if (_sysSeen[s]) Row(SystemNames[s], _sysUsed[s], _sysView[s], _sysCn0[s]);
+            Row("Total", _sysUsed.Sum(), _sysView.Sum(), _sysCn0.SelectMany(x => x).ToList());
+        }
+        return sb.ToString().TrimEnd();
+    }
 
     void ParseStatus(string type, string[] f, double arrival)
     {

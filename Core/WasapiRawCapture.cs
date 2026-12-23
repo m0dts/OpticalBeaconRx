@@ -89,6 +89,31 @@ public sealed class WasapiRawCapture : IDisposable
     /// Sound control panel itself uses (Windows 7 to 11, no admin rights needed). Throws if Windows refuses.
     /// Changes the setting for every program using the device, as the control panel does.
     /// </summary>
+    /// <summary>Whether the driver accepts stereo PCM at this rate in exclusive mode (16 or 24 bit): 0 if not, else the bits.</summary>
+    public static short StereoBits(string deviceId, int rate)
+    {
+        ComEnumerator().GetDevice(deviceId, out var dev);
+        var iid = typeof(IAudioClient2).GUID;
+        dev.Activate(ref iid, 0x17, IntPtr.Zero, out object o);
+        var client = (IAudioClient2)o;
+        try
+        {
+            foreach (short bits in new short[] { 16, 24 })
+            {
+                IntPtr wf = MakeFormat(rate, 2, bits, false);
+                try
+                {
+                    int hr = client.IsFormatSupported(1 /* exclusive */, wf, out IntPtr closest);
+                    if (closest != IntPtr.Zero) Marshal.FreeCoTaskMem(closest);
+                    if (hr == 0) return bits;
+                }
+                finally { Marshal.FreeCoTaskMem(wf); }
+            }
+            return 0;
+        }
+        finally { Marshal.ReleaseComObject(client); }
+    }
+
     public static void SetStereoFormat(string deviceId, int rate, short bits = 16)
     {
         var pc = (IPolicyConfig)Activator.CreateInstance(Type.GetTypeFromCLSID(PolicyConfigClsid));
@@ -128,7 +153,61 @@ public sealed class WasapiRawCapture : IDisposable
     readonly ManualResetEventSlim _ready = new();
     Exception _initError;
 
-    public WasapiRawCapture(string deviceId, int sampleRate) { _id = deviceId; _wantRate = sampleRate; }
+    readonly bool _exclusive;
+
+    /// <summary>Exclusive mode opens the hardware directly as stereo PCM at sampleRate, so the Windows default
+    /// format (e.g. set to mono by an update) doesn't matter; no other program can use the input meanwhile.</summary>
+    public bool Exclusive => _exclusive;
+
+    public WasapiRawCapture(string deviceId, int sampleRate, bool exclusive = false) { _id = deviceId; _wantRate = sampleRate; _exclusive = exclusive; }
+
+    const int BufferNotAligned = unchecked((int)0x88890019);
+
+    /// <summary>Open the device in exclusive mode as stereo PCM (16 or 24 bit), event driven.</summary>
+    IAudioClient2 OpenExclusive(IMMDevice dev, out int ch, out int rate, out int bits, out int block, out bool isFloat)
+    {
+        var iid = typeof(IAudioClient2).GUID;
+        dev.Activate(ref iid, 0x17, IntPtr.Zero, out object o);
+        var client = (IAudioClient2)o;
+        short useBits = 0;
+        foreach (short b in new short[] { 16, 24 })
+        {
+            IntPtr wf = MakeFormat(_wantRate, 2, b, false);
+            try
+            {
+                int hr = client.IsFormatSupported(1, wf, out IntPtr closest);
+                if (closest != IntPtr.Zero) Marshal.FreeCoTaskMem(closest);
+                if (hr == 0) { useBits = b; break; }
+            }
+            finally { Marshal.FreeCoTaskMem(wf); }
+        }
+        if (useBits == 0)
+        {
+            Marshal.ReleaseComObject(client);
+            throw new InvalidOperationException($"the driver doesn't offer stereo PCM at {_wantRate} Hz in exclusive mode.");
+        }
+        ch = 2; rate = _wantRate; bits = useBits; block = 2 * useBits / 8; isFloat = false;
+
+        IntPtr fmt = MakeFormat(_wantRate, 2, useBits, false);
+        try
+        {
+            client.GetDevicePeriod(out long period, out _);
+            try { client.Initialize(1 /* exclusive */, 0x00040000 /* EVENTCALLBACK */, period, period, fmt, IntPtr.Zero); }
+            catch (COMException ex) when (ex.HResult == BufferNotAligned)
+            {
+                // re-initialise with a period that is a whole number of the device's buffer frames
+                client.GetBufferSize(out uint frames);
+                Marshal.ReleaseComObject(client);
+                period = (long)(10_000_000.0 * frames / _wantRate + 0.5);
+                dev.Activate(ref iid, 0x17, IntPtr.Zero, out o);
+                client = (IAudioClient2)o;
+                client.Initialize(1, 0x00040000, period, period, fmt, IntPtr.Zero);
+            }
+        }
+        catch { Marshal.ReleaseComObject(client); throw; }
+        finally { Marshal.FreeCoTaskMem(fmt); }
+        return client;
+    }
 
     public void Start()
     {
@@ -159,17 +238,26 @@ public sealed class WasapiRawCapture : IDisposable
         try
         {
             ComEnumerator().GetDevice(_id, out var dev);
+            RawSupported = QueryRawSupport(dev);
+            int tag, ch, rate, bits, block; bool isFloat;
+            if (_exclusive)
+            {
+                client = OpenExclusive(dev, out ch, out rate, out bits, out block, out isFloat);
+                RawActive = true;   // exclusive mode bypasses the audio engine and its effects entirely
+                SampleRate = rate; Channels = ch;
+                FormatText = $"{rate} Hz, {ch} ch, {bits}-bit PCM, exclusive";
+            }
+            else
+            {
             var iid = typeof(IAudioClient2).GUID;
             dev.Activate(ref iid, 0x17 /* CLSCTX_ALL */, IntPtr.Zero, out object o);
             client = (IAudioClient2)o;
 
-            RawSupported = QueryRawSupport(dev);
             var props = new AudioClientProperties { cbSize = (uint)Marshal.SizeOf<AudioClientProperties>(), eCategory = 0, Options = 1 /* RAW */ };
             try { client.SetClientProperties(ref props); RawActive = true; }
             catch { RawActive = false; }   // pre-8.1 or driver refuses: carry on without raw
 
             client.GetMixFormat(out IntPtr pf);
-            int tag, ch, rate, bits, block; bool isFloat;
             try
             {
                 tag = (ushort)Marshal.ReadInt16(pf, 0); ch = (ushort)Marshal.ReadInt16(pf, 2);
@@ -192,6 +280,7 @@ public sealed class WasapiRawCapture : IDisposable
                 client.Initialize(0 /* shared */, 0x00040000 /* EVENTCALLBACK */, 1_000_000, 0, pf, IntPtr.Zero);
             }
             finally { Marshal.FreeCoTaskMem(pf); }
+            }
 
             client.SetEventHandle(evt.SafeWaitHandle.DangerousGetHandle());
             var ciid = typeof(IAudioCaptureClient).GUID;

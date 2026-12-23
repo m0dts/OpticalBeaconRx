@@ -44,7 +44,7 @@ Windows audio effects ("audio enhancements") are bypassed automatically: the sou
 
 - **Edge** (default): times the raw PPS pulse by its leading edge.
 - **Centroid**: times the centre of a smoothed pulse, as vlfrx-tools does. More precise (sub-microsecond) but needs the pulse shaped into a smooth hump:
-  1. GPS module tab: Detect module, set "u-blox PPS width" to 2 ms, "Write u-blox PPS", then "Save to GPS".
+  1. GPS module tab: Detect module, set "u-blox PPS width" to 2 ms, "Write u-blox PPS", then "Save to GPS" (u-blox 6 to M8 and M10; the usual default is 100 ms).
   2. Fit a 470 nF film or C0G capacitor across the 1 kOhm resistor of the divider (time constant about 0.43 ms).
   3. Check the PPS scope shows one smooth hump per second, then choose Centroid.
 
@@ -53,7 +53,7 @@ The PPS scope triggers on each pulse and shows the last 8 pulses overlaid on the
 ## Getting started
 
 1. Unzip anywhere and run `OpticalBeaconRx.exe`. (Windows may ask to confirm the first time, because the program is not code-signed.)
-2. Choose the soundcard (the sample rate follows its Windows setting), the GPS COM port and baud rate (usually 9600).
+2. Choose the soundcard (the sample rate follows its Windows setting), the GPS COM port and baud rate (usually 9600; u-blox M10 modules such as the G10A-F30 use 38400).
 3. Press Start. Within about 20 seconds the status bar should show "PPS LOCKED" and the UTC time. The GPS needs a fix first; the GPS module tab shows its status.
 4. Decoder area (left panel): tick EbNaut or Q65 (one at a time).
    - **EbNaut:** set carrier frequency, symbol period, number of characters, code (e.g. 8K19A), CRC bits and the message start time (UTC). Press Decode once the message has ended (or earlier: the rest is padded), or tick "Auto decode at message end". "Advanced" opens the frequency/time search and known-message options.
@@ -90,8 +90,8 @@ Set Source to "vlfrx-tools TCP stream" and enter the server as host:port (e.g. `
 ## If something doesn't work
 
 - **No "PPS LOCKED":** open the PPS scope tab. It needs a clear pulse once per second, well above the dashed threshold line. Check the divider, the input level in Windows sound settings, and that the input is stereo (the status bar warns about MONO INPUT).
-- **Soundcard:** the Sample rate list shows the rate the card runs at in Windows (the only one that works without resampling); the note under it lists the other rates it supports. To change it, click **Sound settings...** > the card > Properties > Advanced. A red note means the card is mono or missing. On Start, a mono card is switched to 2 channel, 16 bit automatically (this changes the Windows setting for every program; the Debug tab says so).
-- **No time:** check the COM port and baud rate. The GPS module tab shows whether NMEA is arriving and whether the GPS has a fix.
+- **Soundcard:** the Sample rate list shows the rate the card runs at in Windows (the only one that works without resampling); the note under it lists the other rates it supports. To change it, click **Sound settings...** > the card > Properties > Advanced. A red note means the card is mono or missing. On Start, a mono card is switched to 2 channel, 16 bit automatically (this changes the Windows setting for every program; the Debug tab says so). If Windows won't change it, the card is opened in exclusive mode instead, and no other program can use that input meanwhile.
+- **No time:** check the COM port and baud rate. The GPS module tab shows whether NMEA is arriving, whether the GPS has a fix, and the satellites used, received and visible with their signal strength.
 - **No EbNaut decode:** check the start time and settings match the transmitter. EbNaut "Advanced" can widen the frequency and time search, and "Known message" shows whether the expected signal is present.
 - **Files:** recordings, decodes (`ebnaut_decodes.txt`) and the log (`opticalbeaconrx.log`) go to the recording folder, by default `Documents\OpticalBeaconRx`. Settings are kept in `%APPDATA%\OpticalBeaconRx\settings.json`.
 
