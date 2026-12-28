@@ -14,6 +14,7 @@ public sealed class AppSettings
     public string StreamAddress { get; set; } = "192.168.1.85:42001";   // vlfrx-tools TCP stream (host:port)
     public bool InvertPps { get; set; }
     public bool SwapChannels { get; set; }
+    public int ListenDb { get; set; } = 20;       // playback level relative to the input, dB
     public bool ShowWide { get; set; } = true;
     public int ListSize { get; set; } = 2000;
     public bool Q65Enabled { get; set; }          // decoders are off by default

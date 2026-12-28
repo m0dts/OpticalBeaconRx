@@ -13,6 +13,8 @@ public sealed class WaterfallControl : Control
     public double MarkerHz { get; set; } = double.NaN;
     public double SpectrumFraction { get; set; } = 0.3;
     public bool ShowWaterfall { get; set; } = true;
+    /// <summary>Write the carrier's peak-to-noise ratio next to its peak (carrier = MarkerHz).</summary>
+    public bool ShowCarrierSnr { get; set; }
 
     // ---- zoom: +/- buttons on the spectrum, span halves/doubles around the centre within the full range ----
     double _fullMin = 0, _fullMax = 24000, _centre = double.NaN;
@@ -322,6 +324,8 @@ public sealed class WaterfallControl : Control
             TextRenderer.DrawText(g, st, font, new Point(_zOut.Left - sz.Width - 6, _zOut.Top + 6), Color.Gainsboro);
         }
 
+        if (ShowCarrierSnr && _banner.Length == 0 && _hist.Count > 0) DrawCarrierSnr(g, s, span, fspan);
+
         // banner over the spectrum when the view is not active
         if (_banner.Length > 0)
         {
@@ -348,6 +352,30 @@ public sealed class WaterfallControl : Control
             g.DrawLine(mp, x, s.Top, x, s.Bottom);
             g.DrawLine(mp, x, w.Top, x, w.Top + 6);
         }
+    }
+
+    float[] _snrLine; double _snrAt = double.NaN, _snr, _snrHz; float _snrPeak; bool _snrOk;   // last measurement, reused on repaints
+
+    void DrawCarrierSnr(Graphics g, Rectangle s, float span, double fspan)
+    {
+        var h = _hist[^1];
+        if (!ReferenceEquals(h.db, _snrLine) || !MarkerHz.Equals(_snrAt))
+        {
+            _snrLine = h.db; _snrAt = MarkerHz;
+            _snrOk = Core.CarrierSnr.Measure(h.db, h.hz, h.start, MarkerHz, out _snr, out _snrHz, out _snrPeak);
+        }
+        if (!_snrOk || _snrHz < FMin || _snrHz > FMax) return;
+        using var f = new Font("Segoe UI", 9, FontStyle.Bold);
+        string txt = $"S/N {_snr:0.0} dB";
+        var sz = TextRenderer.MeasureText(txt, f);
+        int x = s.Left + (int)((_snrHz - FMin) / fspan * s.Width);
+        int y = s.Bottom - (int)((_snrPeak - DbMin) / span * s.Height);
+        int left = x + 12 + sz.Width > s.Right ? x - 12 - sz.Width : x + 12;
+        var box = new Rectangle(left, Math.Clamp(y - sz.Height / 2, s.Top + 2, Math.Max(s.Top + 2, s.Bottom - sz.Height - 2)), sz.Width, sz.Height);
+        using var bb = new SolidBrush(Color.FromArgb(190, 0, 0, 0));
+        g.FillRectangle(bb, box);
+        // noise alone reads up to about 10 dB (highest of a few bins): grey until there is really a carrier
+        TextRenderer.DrawText(g, txt, f, box, _snr >= 10 ? Color.Yellow : Color.Gray, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 
     static double NiceStep(double raw)

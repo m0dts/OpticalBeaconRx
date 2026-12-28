@@ -202,6 +202,14 @@ public sealed class LongSpectrum
         var lin = new List<double>(b - a + 1);
         for (int i = a; i <= b; i++) if (Math.Abs(i - best) > 8) lin.Add(Math.Pow(10, Db[i] / 10));
         if (lin.Count < 8) for (int i = lo; i <= hi; i += Math.Max(1, (hi - lo) / 4096)) if (Math.Abs(i - best) > 8) lin.Add(Math.Pow(10, Db[i] / 10));
+        if (lin.Count < 8)
+        {
+            // very few bins in all (narrow span at a coarse resolution): leave out only the peak's own main lobe
+            int lobe = (int)Math.Ceiling(2 / (WindowSec * HzPerBin) - 1e-6);
+            lin.Clear();
+            for (int i = lo; i <= hi; i++) if (Math.Abs(i - best) > lobe) lin.Add(Math.Pow(10, Db[i] / 10));
+        }
+        if (lin.Count == 0) return (FreqOf(best) + d * HzPerBin, Db[best], double.NaN, double.NaN);
         lin.Sort();
         double noise = lin[lin.Count / 2] / (Averages == 1 ? Math.Log(2) : 1);   // median -> mean
         // the peak bin holds tone + noise: subtract the noise

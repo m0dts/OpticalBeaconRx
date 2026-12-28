@@ -240,7 +240,7 @@ public sealed class LongFftForm : Form
         string cur = double.IsNaN(plot.CursorHz) ? "" :
             $"   cursor {plot.CursorHz:0.000000} Hz  {plot.CursorDb:0.0} dB";
         lblInfo.Text = $"Peak in view: {hz:0.000000} Hz ({(hz - _carrier) * 1000:+0.000;-0.000} mHz from LO)  {db:0.0} dB   " +
-                       $"S/N {snrBin:0.0} dB in bin, {snr1:0.0} dB in 1 Hz{cur}\r\n" +
+                       (double.IsNaN(snrBin) ? "S/N -- (too few points)" : $"S/N {snrBin:0.0} dB in bin, {snr1:0.0} dB in 1 Hz") + $"{cur}\r\n" +
                        "Wheel: zoom   drag: pan   double-click: whole span   right-click: zoom on peak (and set it as Centre)";
     }
 

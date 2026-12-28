@@ -92,6 +92,25 @@ public sealed class MainForm : Form
         cbSource.SelectedIndexChanged += (_, _) => UpdateInputMode();
         var startRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
         startRow.Controls.Add(btnStart); startRow.Controls.Add(btnRefresh);
+        btnListen = new Button { Width = 36, Height = 28, Font = new Font("Segoe MDL2 Assets", 11), AccessibleName = "Listen",
+                                 Padding = Padding.Empty, UseCompatibleTextRendering = true };
+        btnListen.Click += (_, _) => { _listen = !_listen; ApplyListen(); };
+        _tips.SetToolTip(btnListen, "Listen to the received signal on Windows' default output (the PPS channel is not played).");
+        startRow.Controls.Add(btnListen);
+        tbListen = new TrackBar { AutoSize = false, Width = 200, Height = 26, Minimum = -20, Maximum = 60, SmallChange = 1, LargeChange = 5,
+                                  TickStyle = TickStyle.None, Margin = new Padding(0, 2, 0, 0), AccessibleName = "Listen level",
+                                  Value = Math.Clamp(_cfg.ListenDb, -20, 60) };
+        lblListenDb = new Label { AutoSize = true, Margin = new Padding(0, 5, 0, 0) };
+        tbListen.ValueChanged += (_, _) =>
+        {
+            _cfg.ListenDb = tbListen.Value;
+            if (_monitor is { } m) m.GainDb = tbListen.Value;
+            ShowListen();
+        };
+        _tips.SetToolTip(tbListen, "Listening level relative to the input. Affects only what you hear, not the reception or recordings.");
+        var listenRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+        listenRow.Controls.Add(tbListen); listenRow.Controls.Add(lblListenDb);
+        ShowListen();
         Row(tIn, "Source", cbSource);
         Row(tIn, "Soundcard", cbDevice);
         lblDev = new Label { AutoSize = true, MaximumSize = new Size(200, 0), ForeColor = Color.Firebrick, Margin = new Padding(3, 0, 0, 4), Visible = false };
@@ -114,6 +133,7 @@ public sealed class MainForm : Form
         Row(tIn, "NMEA port", cbPort);
         Row(tIn, "Baud", cbBaud);
         Row(tIn, "", startRow);
+        Row(tIn, "Listen level", listenRow);
         // Input group: short labels, so a narrow label column and wide boxes (soundcard names are long)
         tIn.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, 78);
         const int inW = 265;
@@ -318,7 +338,7 @@ public sealed class MainForm : Form
 
         // --- right side ---
         lblStatus = new StatusBarControl { Dock = DockStyle.Top, Height = 54 };
-        wf = new WaterfallControl { Dock = DockStyle.Fill, ZoomButtons = true };
+        wf = new WaterfallControl { Dock = DockStyle.Fill, ZoomButtons = true, ShowCarrierSnr = true };
         wf.ZoomChanged += () =>
         {
             if (wide != null) { wide.HighlightMin = wf.FMin; wide.HighlightMax = wf.FMax; wide.Invalidate(); }
@@ -1046,12 +1066,51 @@ public sealed class MainForm : Form
                 if (++procErrors <= 5) Program.WriteCrash("stream processing (caught)", ex);
                 Ui(() => LogMsg("Processing error: " + ex.Message));
             }
+            _monitor?.Write(s, n);
         };
         _vt.Start();
         _cfg.StreamAddress = txtStream.Text.Trim();
         btnStart.Text = "Stop"; btnStart.BackColor = Color.FromArgb(250, 200, 200);
         UpdateInputMode();
+        ApplyListen();
         SaveSettings();
+    }
+
+    // ---------------- listening ----------------
+    Button btnListen; TrackBar tbListen; Label lblListenDb;
+    bool _listen;                       // speaker button: off at every start of the program
+    volatile AudioMonitor _monitor;     // fed from the capture thread
+
+    void ShowListen()
+    {
+        btnListen.Text = ((char)(_listen ? 0xE767 : 0xE74F)).ToString();      // speaker / muted speaker
+        btnListen.ForeColor = _listen ? Color.FromArgb(0, 95, 184) : Color.Gray;
+        btnListen.BackColor = _listen ? Color.FromArgb(205, 228, 250) : SystemColors.ControlLightLight;
+        lblListenDb.Text = $"{tbListen.Value:+0;-0;0} dB";
+        tbListen.Enabled = lblListenDb.Enabled = _listen;
+    }
+
+    /// <summary>Start or stop playback to match the speaker button and whether the receiver is running.</summary>
+    void ApplyListen()
+    {
+        var old = _monitor; _monitor = null;
+        old?.Dispose();
+        if (_listen && Running && _rx != null)
+        {
+            try
+            {
+                var m = new AudioMonitor((int)_rx.NominalRate, _vt != null ? 1.0 : 0.15) { GainDb = tbListen.Value };
+                m.Failed += ex => Ui(() => { if (_monitor == m) { LogMsg("Playback stopped: " + ex.Message); _listen = false; ApplyListen(); } });
+                _monitor = m;
+            }
+            catch (Exception ex)
+            {
+                _listen = false;
+                LogMsg("Can't play on the default output: " + ex.Message);
+                MessageBox.Show(this, "Can't play on Windows' default output:\n" + ex.Message, "OpticalBeaconRx", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        ShowListen();
     }
 
     /// <summary>Common wiring for a new Receiver (soundcard or stream).</summary>
@@ -1135,6 +1194,7 @@ public sealed class MainForm : Form
                     if (++procErrors <= 5) Program.WriteCrash("audio processing (caught)", ex);
                     Ui(() => LogMsg("Processing error: " + ex.Message));
                 }
+                _monitor?.Write(rx.SwapChannels ? r : l, frames);
             };
             _wave.Stopped += ex => { if (ex != null) Ui(() => LogMsg("Audio stopped: " + ex.Message)); };
             _wave.Start();
@@ -1158,6 +1218,7 @@ public sealed class MainForm : Form
         }
         btnStart.Text = "Stop"; btnStart.BackColor = Color.FromArgb(250, 200, 200);
         UpdateInputMode();
+        ApplyListen();
         SaveSettings();
     }
 
@@ -1175,6 +1236,7 @@ public sealed class MainForm : Form
             _vt = null;
             LogMsg("Stream stopped");
         }
+        ApplyListen();      // stops playback; the button keeps its setting for the next Start
         _rx?.CloseFiles();
         _nmea.Close();
         btnStart.Text = "Start"; btnStart.BackColor = Color.FromArgb(200, 240, 200);

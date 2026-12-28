@@ -4,6 +4,8 @@ A Windows receiver for GPS-locked optical beacons. It uses a USB soundcard plus 
 
 - shows a spectrum and waterfall, with selectable decimation and ± zoom around the carrier
 - measures the carrier frequency (to fractions of a millihertz) and its S/N in 1 Hz
+- shows the carrier's S/N beside its peak on the zoomed spectrum, ignoring nearby spurious carriers (this figure is per FFT bin, so it changes with the FFT size and decimation)
+- plays the received audio on the Windows default output (speaker button, with a Listen level slider)
 - decodes EbNaut messages (built-in decoder, same format as Paul Nicholson's ebnaut)
 - decodes Q65 automatically using WSJT-X's jt9 decoder (if WSJT-X is installed)
 - records GPS-timed baseband in 15-minute files so messages can be decoded again later
@@ -62,6 +64,10 @@ The PPS scope triggers on each pulse and shows the last 8 pulses overlaid on the
 Decodes appear on the Decodes tab. Double-click an EbNaut row to see that message's level, phase and S/N over time on the Decode quality tab.
 
 Q65 S/N is reported on the WSJT-X scale (noise in 2500 Hz), so a very strong optical signal reads only 10-20 dB there; that is normal.
+
+## Listening to the input
+
+The speaker button beside Refresh plays the signal channel on the Windows default output device, about a quarter of a second behind the input (about a second with a TCP stream). It is off each time the program starts. **Listen level** (-20 to +60 dB) only affects what you hear, not reception or recordings. Raise it gradually: a sudden strong signal can be very loud.
 
 ## FFT from Recording
 

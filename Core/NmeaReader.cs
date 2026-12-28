@@ -294,7 +294,12 @@ public sealed class NmeaReader : IDisposable
     // satellites listed in GSV: id -> dB-Hz (0 = visible but not received)
     readonly Dictionary<int, int>[] _sysSats = { new(), new(), new(), new(), new(), new() };
     readonly bool[] _gsvStale = new bool[6];     // a new report has begun: the next GSV of this system replaces the list
-    bool _lastWasGsa;
+    // A report takes several sentences (a good part of a second at 9600 baud): it is collected here and only shown
+    // once complete, otherwise the display catches half a list ("Using 11, Visible 4").
+    readonly int[] _newUsed = new int[6];
+    readonly Dictionary<int, int>[] _newSats = { new(), new(), new(), new(), new(), new() };
+    readonly bool[] _newGsv = new bool[6];
+    string _lastType = "";
 
     static int SystemOf(string talker) => talker switch { "GP" => 0, "GL" => 1, "GA" => 2, "GB" or "BD" => 3, "GQ" or "QZ" => 4, "GI" => 5, _ => -1 };
 
@@ -302,16 +307,17 @@ public sealed class NmeaReader : IDisposable
     {
         lock (_lock)
         {
+            if (type != _lastType) PublishSatellites();           // a run of GSA or GSV sentences has ended
             if (type == "GSA" && f.Length >= 15)
             {
-                if (!_lastWasGsa) Array.Clear(_sysUsed);          // first GSA of a new report
+                if (_lastType != "GSA") Array.Clear(_newUsed);    // first GSA of a new report
                 // NMEA 4.10+ ends with the system ID (1 GPS, 2 GLONASS, 3 Galileo, 4 BeiDou, 5 QZSS, 6 NavIC)
                 int sys = f.Length > 18 && int.TryParse(f[18], NumberStyles.HexNumber, null, out int id) && id is >= 1 and <= 6 ? id - 1 : SystemOf(f[0][1..3]);
                 for (int i = 3; i <= 14; i++)
                 {
                     if (!int.TryParse(f[i], out int sv)) continue;
                     int s = sys >= 0 ? sys : sv is >= 65 and <= 96 ? 1 : 0;   // older GN sentences: GLONASS is 65-96
-                    _sysUsed[s]++;
+                    _newUsed[s]++;
                 }
             }
             else if (type is "RMC" or "GGA") Array.Fill(_gsvStale, true);
@@ -319,16 +325,32 @@ public sealed class NmeaReader : IDisposable
             {
                 // One report can hold several GSV sets per system: one per signal, and on the u-blox M10 another
                 // for visible satellites that aren't received. Merge them by satellite number.
-                if (_gsvStale[s]) { _sysSats[s].Clear(); _gsvStale[s] = false; }
+                if (_gsvStale[s]) { _newSats[s].Clear(); _gsvStale[s] = false; }
+                _newGsv[s] = true;
                 for (int i = 4; i + 3 < f.Length; i += 4)
                 {
                     if (!int.TryParse(f[i], out int sv)) continue;
                     int.TryParse(f[i + 3], out int cn0);
-                    _sysSats[s][sv] = Math.Max(cn0, _sysSats[s].GetValueOrDefault(sv));
+                    _newSats[s][sv] = Math.Max(cn0, _newSats[s].GetValueOrDefault(sv));
                 }
-                SatsInView = _sysSats.Sum(d => d.Count);
             }
-            _lastWasGsa = type == "GSA";
+            _lastType = type;
+        }
+    }
+
+    void PublishSatellites()
+    {
+        if (_lastType == "GSA") _newUsed.CopyTo(_sysUsed, 0);
+        else if (_lastType == "GSV")
+        {
+            for (int s = 0; s < 6; s++)
+            {
+                if (!_newGsv[s]) continue;
+                _newGsv[s] = false;
+                _sysSats[s].Clear();
+                foreach (var kv in _newSats[s]) _sysSats[s][kv.Key] = kv.Value;
+            }
+            SatsInView = _sysSats.Sum(d => d.Count);
         }
     }
 
@@ -340,6 +362,8 @@ public sealed class NmeaReader : IDisposable
             Hdop = Lat = Lon = AltM = double.NaN;
             Array.Clear(_sysUsed);
             foreach (var d in _sysSats) d.Clear();
+            foreach (var d in _newSats) d.Clear();
+            Array.Clear(_newGsv); _lastType = "";
         }
     }
 
